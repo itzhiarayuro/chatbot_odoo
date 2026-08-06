@@ -1,0 +1,256 @@
+{
+  "name": "Limpiar Ventas Bot",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "c9a37e9b-2e7e-44aa-a6a7-b6be96e7e760",
+      "name": "Iniciar Limpieza",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ventas_Bot"
+        },
+        "options": {}
+      },
+      "id": "73f18204-d87c-4e11-a02c-ec0aa4542e0d",
+      "name": "Leer Ventas_Bot",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        224,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "oVutZ0TMQh3PuQAH",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ventas_Archivo"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "fecha": "={{ $json.fecha }}",
+            "pedido_id": "={{ $json.pedido_id }}",
+            "cliente": "={{ $json.cliente }}",
+            "contacto": "={{ $json.contacto }}",
+            "default_code": "={{ $json.default_code }}",
+            "name": "={{ $json.name }}",
+            "qty": "={{ $json.qty }}",
+            "precio_unitario": "={{ $json.precio_unitario }}",
+            "subtotal": "={{ $json.subtotal }}",
+            "archivado_en": "={{ $now.toISO() }}"
+          },
+          "schema": [
+            {
+              "id": "fecha",
+              "displayName": "fecha",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "pedido_id",
+              "displayName": "pedido_id",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "cliente",
+              "displayName": "cliente",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "contacto",
+              "displayName": "contacto",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "default_code",
+              "displayName": "default_code",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "qty",
+              "displayName": "qty",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "precio_unitario",
+              "displayName": "precio_unitario",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "subtotal",
+              "displayName": "subtotal",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "archivado_en",
+              "displayName": "archivado_en",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "10a73628-3c6d-4c20-8372-c70c7882fc5e",
+      "name": "Archivar en Ventas_Archivo",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        448,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "oVutZ0TMQh3PuQAH",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "clear",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ventas_Bot"
+        },
+        "keepFirstRow": true
+      },
+      "id": "691b2bec-4e0c-4cbb-b215-b8a8008d22a0",
+      "name": "Vaciar Ventas_Bot",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        672,
+        0
+      ],
+      "executeOnce": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "oVutZ0TMQh3PuQAH",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Iniciar Limpieza": {
+      "main": [
+        [
+          {
+            "node": "Leer Ventas_Bot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer Ventas_Bot": {
+      "main": [
+        [
+          {
+            "node": "Archivar en Ventas_Archivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Archivar en Ventas_Archivo": {
+      "main": [
+        [
+          {
+            "node": "Vaciar Ventas_Bot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "a7becb99-b718-4847-b95b-2c404e0bfc95",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "d114fd7c08592f8bcad75a990f93b8d25a47bb5b3c5a3c01c7994a70bfffe61d"
+  },
+  "nodeGroups": [],
+  "id": "3kg5DblMnJBvuZUf",
+  "tags": []
+}
