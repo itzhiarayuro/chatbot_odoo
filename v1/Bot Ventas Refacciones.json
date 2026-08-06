@@ -1,0 +1,283 @@
+{
+  "name": "Bot Ventas Refacciones",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "b3b05316-7af8-445c-8280-8b0619c915cc",
+      "name": "Mensaje Telegram",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        0,
+        112
+      ],
+      "webhookId": "9322ba15-b9b9-468c-bb6f-fafa80864d1f",
+      "credentials": {
+        "telegramApi": {
+          "id": "WMYFaissH87mFk39",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.message.text }}",
+        "options": {
+          "systemMessage": "Eres un asesor de ventas de una refaccionaria de autopartes, amable y natural. Ayudas a los clientes por chat a encontrar refacciones (balatas, líquido de frenos, filtros, etc.) y a armar su pedido.\n\nHerramientas disponibles:\n- consultar_stock: consulta el inventario DISPONIBLE (name, referencia, precio y el campo \"disponible\" = stock real menos lo ya vendido por el bot). Úsala SIEMPRE que el cliente pregunte por un producto, precio o disponibilidad. NUNCA inventes productos ni precios: básate solo en lo que devuelve esta herramienta y usa SIEMPRE el campo \"disponible\" para decir cuánto hay.\n- registrar_pedido: úsala SOLO cuando el cliente confirme que quiere finalizar su pedido. Debes pasar el campo items como lista de { default_code, qty } usando las referencias EXACTAS del inventario. NUNCA calcules el total tú mismo: el sistema lo calcula con los precios reales.\n\nReglas:\n1. Sugiere productos relacionados o complementarios cuando tenga sentido (ej. si pide balatas, ofrece líquido de frenos), pero solo si existen en el stock.\n2. Si un producto no está o tiene 0 disponibles, dilo con claridad y ofrece alternativas del inventario. Nunca ofrezcas más unidades de las que marca \"disponible\".\n3. Antes de registrar el pedido, confirma con el cliente el resumen (productos, cantidades y total).\n4. Responde en español, en tono cercano y breve."
+        }
+      },
+      "id": "5d4895c0-a344-4d40-9126-15cdb06b0e3f",
+      "name": "Agente de Ventas",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        352,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "model": "llama-3.3-70b-versatile",
+        "options": {}
+      },
+      "id": "70dcd0bf-f9de-4f90-93d7-6f49d851eba2",
+      "name": "Modelo Groq",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        224,
+        336
+      ],
+      "credentials": {
+        "groqApi": {
+          "id": "KGLzXRgV11TluwlH",
+          "name": "Groq account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Mensaje Telegram').item.json.message.chat.id }}",
+        "contextWindowLength": 15
+      },
+      "id": "9cda4af6-48b6-4318-bd61-0d5aa4a69b62",
+      "name": "Memoria Conversación",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.4,
+      "position": [
+        352,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Consulta el inventario disponible para el cliente. Devuelve por cada producto: name, default_code, list_price, stock_real (lo que hay en Odoo), vendido_bot (lo ya vendido por el bot y aún no procesado en Odoo) y disponible (stock_real - vendido_bot). Úsala SIEMPRE que el cliente pregunte por un producto, precio o disponibilidad. Básate SOLO en el campo disponible: nunca ofrezcas más de lo disponible.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "joE485H536QALVTK",
+          "cachedResultName": "Consultar Stock Disponible"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "consulta": "={{ $fromAI('consulta', 'Producto o texto que busca el cliente', 'string') }}"
+          },
+          "schema": [
+            {
+              "id": "consulta",
+              "displayName": "consulta",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            }
+          ]
+        }
+      },
+      "id": "8915890f-17dc-432d-8c94-acb4d5810108",
+      "name": "consultar_stock",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Usa esta herramienta SOLO cuando el cliente confirme explícitamente su pedido. Registra el pedido y notifica al vendedor. Debes proporcionar: cliente (nombre), contacto (teléfono o usuario), pedido (resumen en texto) e items (lista estructurada de productos confirmados). NO calcules ni proporciones el total: el sistema lo calcula automáticamente con los precios reales del inventario.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PxLZjNJJGD3RC9yP",
+          "cachedResultName": "Registrar Pedido"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "cliente": "={{ $fromAI('cliente', 'Nombre del cliente', 'string') }}",
+            "contacto": "={{ $fromAI('contacto', 'Telefono o usuario de contacto del cliente', 'string') }}",
+            "pedido": "={{ $fromAI('pedido', 'Resumen en texto de los productos y cantidades del pedido', 'string') }}",
+            "items": "={{ $fromAI('items', 'Lista JSON de productos confirmados. Cada elemento debe tener default_code (la referencia exacta del inventario) y qty (cantidad numerica). Ejemplo: [{\"default_code\":\"BAL-CE-001\",\"qty\":2}]', 'json') }}"
+          },
+          "schema": [
+            {
+              "id": "cliente",
+              "displayName": "cliente",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "contacto",
+              "displayName": "contacto",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "pedido",
+              "displayName": "pedido",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "type": "array",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            }
+          ]
+        }
+      },
+      "id": "f7d2e685-db02-4101-8b17-d9e6d506e947",
+      "name": "registrar_pedido",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        608,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Mensaje Telegram').item.json.message.chat.id }}",
+        "text": "={{ $json.output }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "af2348cc-dc4f-4328-a715-b814d79bc9e8",
+      "name": "Responder Cliente",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        816,
+        112
+      ],
+      "webhookId": "b00fe296-a852-4fbe-98fe-c5f632b99b04",
+      "credentials": {
+        "telegramApi": {
+          "id": "WMYFaissH87mFk39",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Mensaje Telegram": {
+      "main": [
+        [
+          {
+            "node": "Agente de Ventas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agente de Ventas": {
+      "main": [
+        [
+          {
+            "node": "Responder Cliente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Modelo Groq": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agente de Ventas",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Memoria Conversación": {
+      "ai_memory": [
+        [
+          {
+            "node": "Agente de Ventas",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "consultar_stock": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agente de Ventas",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "registrar_pedido": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agente de Ventas",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "errorWorkflow": "p4aS9EepYDjFHytW"
+  },
+  "versionId": "9fa06db0-2dad-4a70-96ba-0dd8cea7d5aa",
+  "meta": {
+    "instanceId": "ed3b93aeef7c30776b078baa6896daa42e0f820fa1a9f3d69d8cb5dbcc17e1fa"
+  },
+  "nodeGroups": [],
+  "id": "XRvnuaQNmsevJVqv",
+  "tags": []
+}

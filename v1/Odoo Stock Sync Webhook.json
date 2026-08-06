@@ -1,0 +1,184 @@
+{
+  "name": "Odoo Stock Sync Webhook",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "odoo-stock",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "eb8214c6-3e0c-4b89-a6f9-9b7dd067c787",
+      "name": "Recibir Stock Odoo",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "e375cd90-5cef-462d-b974-65ca599d0150"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Odoo puede enviar un solo producto o una lista.\n// Aceptamos: body como array, body.records, o un objeto suelto.\nconst items = [];\nfor (const item of $input.all()) {\n  const body = item.json.body ?? item.json;\n  let records = [];\n  if (Array.isArray(body)) {\n    records = body;\n  } else if (Array.isArray(body.records)) {\n    records = body.records;\n  } else {\n    records = [body];\n  }\n  for (const r of records) {\n    items.push({\n      json: {\n        name: r.name ?? null,\n        default_code: r.default_code ?? null,\n        qty_available: Number(r.qty_available ?? 0),\n        list_price: Number(r.list_price ?? 0),\n        updated_at: new Date().toISOString(),\n      },\n    });\n  }\n}\nreturn items;"
+      },
+      "id": "3f04f8b3-deb0-4089-a9f8-282b4115c97e",
+      "name": "Normalizar Productos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Stock_Real"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "default_code"
+          ],
+          "value": {
+            "name": "={{ $json.name }}",
+            "default_code": "={{ $json.default_code }}",
+            "qty_available": "={{ $json.qty_available }}",
+            "list_price": "={{ $json.list_price }}",
+            "updated_at": "={{ $json.updated_at }}"
+          },
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "default_code",
+              "displayName": "default_code",
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "qty_available",
+              "displayName": "qty_available",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "list_price",
+              "displayName": "list_price",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            },
+            {
+              "id": "updated_at",
+              "displayName": "updated_at",
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "display": true,
+              "required": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "db63edee-8c23-4474-9621-ba4c0b4ce2a7",
+      "name": "Guardar Stock_Real",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        448,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "IKllgLiQlqdkfdtR",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"ok\", \"guardados\": $input.all().length } }}",
+        "options": {}
+      },
+      "id": "2b4b1cf0-2c5d-4a1e-93ea-32c963c4734d",
+      "name": "Responder OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        672,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Recibir Stock Odoo": {
+      "main": [
+        [
+          {
+            "node": "Normalizar Productos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar Productos": {
+      "main": [
+        [
+          {
+            "node": "Guardar Stock_Real",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar Stock_Real": {
+      "main": [
+        [
+          {
+            "node": "Responder OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "dceedebe-c6da-42d0-826a-d8b42547c96e",
+  "meta": {
+    "instanceId": "ed3b93aeef7c30776b078baa6896daa42e0f820fa1a9f3d69d8cb5dbcc17e1fa"
+  },
+  "nodeGroups": [],
+  "id": "C5MKSLn6tXyoUIFT",
+  "tags": []
+}
