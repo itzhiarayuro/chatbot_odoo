@@ -1,0 +1,135 @@
+{
+  "name": "Recomendaciones v3",
+  "nodes": [
+    {
+      "id": "e75f016c-bc65-4020-bc5f-d855e2d2b091",
+      "name": "Datos Recomendacion",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "parameters": {
+        "workflowInputs": {
+          "values": [{ "name": "telefono" }]
+        }
+      }
+    },
+    {
+      "id": "2a52ffe5-8813-46e9-a932-a902382bdb5b",
+      "name": "Leer Stock_Real",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [224, 0],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Stock_Real"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "986e10a6-80c3-4d99-a7fc-57c8262b7665",
+      "name": "Leer Ventas_Bot",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [448, 0],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ventas_Bot"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bccf3e71-8e2a-4fc7-a286-04fa0f2428c0",
+      "name": "Leer Ventas_Archivo",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [672, 0],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ventas_Archivo"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7b45339c-4045-45e5-93e5-22f4eb5d4137",
+      "name": "Calcular Recomendaciones",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [896, 0],
+      "executeOnce": true,
+      "parameters": {
+        "jsCode": "// Recomendaciones sobre HISTORIAL REAL de compras (no datos de demo).\n// Dos señales:\n//   1) recompra  -> lo que este telefono ya compro antes y sigue disponible\n//   2) afinidad  -> lo que otros clientes compraron en el MISMO pedido junto a lo suyo\nconst telefono = String($('Datos Recomendacion').first().json.telefono || '').trim();\n\n// Historial completo = ventas archivadas + ventas aun pendientes de procesar\nconst historial = [];\nfor (const r of $('Leer Ventas_Archivo').all()) {\n  const j = r.json || {};\n  if (j.default_code) historial.push(j);\n}\nfor (const r of $('Leer Ventas_Bot').all()) {\n  const j = r.json || {};\n  if (j.default_code) historial.push(j);\n}\n\n// Disponible real por referencia\nconst soldByCode = {};\nfor (const r of $('Leer Ventas_Bot').all()) {\n  const j = r.json || {};\n  if (!j.default_code) continue;\n  soldByCode[j.default_code] = (soldByCode[j.default_code] || 0) + (Number(j.qty) || 0);\n}\nconst stock = {};\nfor (const r of $('Leer Stock_Real').all()) {\n  const j = r.json || {};\n  if (!j.default_code) continue;\n  stock[j.default_code] = {\n    name: j.name,\n    list_price: Number(j.list_price) || 0,\n    disponible: (Number(j.qty_available) || 0) - (soldByCode[j.default_code] || 0),\n  };\n}\n\nif (!telefono) {\n  return [{ json: {\n    recomendaciones: [],\n    mensaje: 'Sin telefono no hay historial: pide el numero al cliente si quieres recomendaciones personalizadas. Mientras tanto sugiere segun el stock disponible.',\n  } }];\n}\n\n// 1) Lo que ESTE cliente ya compro\nconst mios = {};\nfor (const h of historial) {\n  if (String(h.telefono || '').trim() !== telefono) continue;\n  mios[h.default_code] = (mios[h.default_code] || 0) + (Number(h.qty) || 0);\n}\nconst misCodes = Object.keys(mios);\n\n// 2) Afinidad por co-ocurrencia dentro del mismo pedido_id, solo de OTROS clientes\nconst porPedido = {};\nfor (const h of historial) {\n  const pid = String(h.pedido_id || '');\n  if (!pid) continue;\n  if (!porPedido[pid]) porPedido[pid] = { telefono: String(h.telefono || '').trim(), codes: {} };\n  porPedido[pid].codes[h.default_code] = true;\n}\n\nconst afinidad = {};\nfor (const pid of Object.keys(porPedido)) {\n  const p = porPedido[pid];\n  if (p.telefono === telefono) continue;\n  const codes = Object.keys(p.codes);\n  const comparte = codes.some(function (c) { return mios[c]; });\n  if (!comparte) continue;\n  for (const c of codes) {\n    if (mios[c]) continue; // ya lo compra, no es novedad\n    afinidad[c] = (afinidad[c] || 0) + 1;\n  }\n}\n\nconst recomendaciones = [];\nfor (const c of misCodes) {\n  const s = stock[c];\n  if (!s || s.disponible <= 0) continue;\n  recomendaciones.push({\n    default_code: c, name: s.name, list_price: s.list_price, disponible: s.disponible,\n    motivo: 'ya lo ha comprado antes', score: 1000 + mios[c],\n  });\n}\nfor (const c of Object.keys(afinidad)) {\n  const s = stock[c];\n  if (!s || s.disponible <= 0) continue;\n  recomendaciones.push({\n    default_code: c, name: s.name, list_price: s.list_price, disponible: s.disponible,\n    motivo: 'otros clientes lo compran junto a lo que el ya lleva', score: afinidad[c],\n  });\n}\n\nrecomendaciones.sort(function (a, b) { return b.score - a.score; });\nconst top = recomendaciones.slice(0, 5);\n\nif (top.length === 0) {\n  return [{ json: {\n    telefono: telefono,\n    compras_previas: misCodes.length,\n    recomendaciones: [],\n    mensaje: misCodes.length === 0\n      ? 'Este cliente todavia no tiene historial de compras. No inventes recomendaciones personalizadas: sugiere segun el stock disponible.'\n      : 'El cliente tiene historial pero ahora mismo no hay nada recomendable con stock disponible.',\n  } }];\n}\n\nconst detalle = top.map(function (r) {\n  return '- ' + r.name + ' (' + r.default_code + ') $' + r.list_price +\n    ' | disponibles: ' + r.disponible + ' | motivo: ' + r.motivo;\n}).join('\\n');\n\nreturn [{ json: {\n  telefono: telefono,\n  compras_previas: misCodes.length,\n  recomendaciones: top,\n  mensaje: 'Recomendaciones basadas en el historial real de este cliente:\\n' + detalle,\n} }];"
+      }
+    }
+  ],
+  "connections": {
+    "Datos Recomendacion": {
+      "main": [[{ "node": "Leer Stock_Real", "type": "main", "index": 0 }]]
+    },
+    "Leer Stock_Real": {
+      "main": [[{ "node": "Leer Ventas_Bot", "type": "main", "index": 0 }]]
+    },
+    "Leer Ventas_Bot": {
+      "main": [[{ "node": "Leer Ventas_Archivo", "type": "main", "index": 0 }]]
+    },
+    "Leer Ventas_Archivo": {
+      "main": [[{ "node": "Calcular Recomendaciones", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "meta": {},
+  "pinData": {}
+}

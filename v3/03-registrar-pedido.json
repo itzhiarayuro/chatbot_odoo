@@ -1,0 +1,394 @@
+{
+  "name": "Registrar Pedido v3",
+  "nodes": [
+    {
+      "id": "ced35af1-412f-4e54-b037-39ad5f012892",
+      "name": "Datos del Pedido",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 96],
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            { "name": "telefono" },
+            { "name": "cliente" },
+            { "name": "contacto" },
+            { "name": "pedido" },
+            { "name": "items", "type": "array" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fbc4a6f3-671c-4d45-b511-c944d550b2e3",
+      "name": "Leer Stock_Real",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [224, 96],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Stock_Real"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8647cc7b-0177-4e24-b490-68d025ab50d4",
+      "name": "Leer Ventas_Bot",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [448, 96],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ventas_Bot"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ff306b53-fc6c-49b5-912f-7a084eb0f767",
+      "name": "Leer Carritos",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [672, 96],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Carritos"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a3fc3990-73e9-4dd9-9b16-6e5523469ef4",
+      "name": "Validar y Calcular",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [896, 96],
+      "executeOnce": true,
+      "parameters": {
+        "jsCode": "// Cierre de pedido con revalidacion de stock.\n// El telefono lo inyecta el flujo principal (Resolver Cliente), nunca la IA.\nconst order = $('Datos del Pedido').first().json;\nconst telefono = String(order.telefono || '').trim();\n\nif (!telefono) {\n  return [{ json: {\n    ok: false,\n    requiere_telefono: true,\n    mensaje: 'Necesito el numero de telefono del cliente antes de registrar el pedido.',\n    lineas: [], filas_carrito: [],\n  } }];\n}\n\nlet items = order.items;\nif (typeof items === 'string' && items.trim()) {\n  try { items = JSON.parse(items); } catch (e) { items = null; }\n}\n\n// Carrito guardado de ESTE telefono\nconst carrito = [];\nfor (const r of $('Leer Carritos').all()) {\n  const j = r.json || {};\n  if (!j.default_code) continue;\n  if (String(j.telefono || '').trim() !== telefono) continue;\n  const q = Number(j.qty) || 0;\n  if (q <= 0) continue;\n  carrito.push({ default_code: j.default_code, name: j.name, qty: q, precio_unitario: Number(j.precio_unitario) || 0 });\n}\n\n// Si la IA no manda items explicitos, se cierra el carrito guardado.\nlet pedidoItems = [];\nif (Array.isArray(items) && items.length > 0) {\n  pedidoItems = items.map(function (it) {\n    return { default_code: String(it.default_code || '').trim(), qty: Number(it.qty) };\n  });\n} else {\n  pedidoItems = carrito.map(function (c) { return { default_code: c.default_code, qty: c.qty }; });\n}\n\nif (pedidoItems.length === 0) {\n  return [{ json: {\n    ok: false,\n    mensaje: 'No hay productos que registrar: el carrito esta vacio y no se indicaron items.',\n    lineas: [], filas_carrito: [],\n  } }];\n}\n\n// Disponible real en el instante del cierre\nconst soldByCode = {};\nfor (const r of $('Leer Ventas_Bot').all()) {\n  const j = r.json || {};\n  if (!j.default_code) continue;\n  soldByCode[j.default_code] = (soldByCode[j.default_code] || 0) + (Number(j.qty) || 0);\n}\nconst stockByCode = {};\nfor (const r of $('Leer Stock_Real').all()) {\n  const j = r.json || {};\n  if (j.default_code) stockByCode[j.default_code] = j;\n}\n\n// Agrupar por referencia por si llega repetida\nconst pedidos = {};\nfor (const it of pedidoItems) {\n  if (!it.default_code) throw new Error('Item sin default_code en el pedido.');\n  if (!Number.isFinite(it.qty) || it.qty <= 0) {\n    throw new Error('Cantidad invalida para ' + it.default_code + '.');\n  }\n  pedidos[it.default_code] = (pedidos[it.default_code] || 0) + it.qty;\n}\n\nconst pedidoId = String($execution.id);\nconst fecha = new Date().toISOString();\nconst faltantes = [];\nconst lineas = [];\nlet total = 0;\n\nfor (const code of Object.keys(pedidos)) {\n  const qty = pedidos[code];\n  const row = stockByCode[code];\n  if (!row) {\n    faltantes.push(code + ': no existe en el inventario');\n    continue;\n  }\n  const disponible = (Number(row.qty_available) || 0) - (soldByCode[code] || 0);\n  // Revalidacion critica con varios clientes a la vez: entre que el cliente vio\n  // el stock y confirma, otro pudo llevarse las mismas unidades.\n  if (qty > disponible) {\n    faltantes.push(row.name + ' (' + code + '): pidio ' + qty + ' y solo quedan ' + Math.max(0, disponible));\n    continue;\n  }\n  const precio = Number(row.list_price) || 0;\n  const subtotal = Number((qty * precio).toFixed(2));\n  total += subtotal;\n  lineas.push({\n    fecha: fecha,\n    pedido_id: pedidoId,\n    telefono: telefono,\n    cliente: order.cliente || '',\n    contacto: order.contacto || telefono,\n    pedido: order.pedido || '',\n    default_code: code,\n    name: row.name,\n    qty: qty,\n    precio_unitario: precio,\n    subtotal: subtotal,\n  });\n}\n\nif (faltantes.length > 0) {\n  return [{ json: {\n    ok: false,\n    mensaje: 'NO se registro el pedido por falta de stock:\\n- ' + faltantes.join('\\n- ') +\n      '\\nAvisa al cliente y confirma cantidades nuevas antes de reintentar.',\n    lineas: [], filas_carrito: [],\n  } }];\n}\n\ntotal = Number(total.toFixed(2));\nconst desglose = lineas.map(function (l) {\n  return l.qty + ' x ' + l.name + ' (' + l.default_code + ') @ ' + l.precio_unitario + ' = ' + l.subtotal;\n}).join('\\n');\nfor (const l of lineas) {\n  l.total = total;\n  l.desglose_texto = desglose;\n}\n\n// Lineas de carrito a cerrar (borrado suave)\nconst ahora = new Date().toISOString();\nconst filasCarrito = carrito.map(function (c) {\n  return {\n    telefono: telefono,\n    default_code: c.default_code,\n    name: c.name,\n    qty: 0,\n    precio_unitario: c.precio_unitario,\n    actualizado_en: ahora,\n  };\n});\n\nreturn [{ json: {\n  ok: true,\n  pedido_id: pedidoId,\n  telefono: telefono,\n  cliente: order.cliente || '',\n  contacto: order.contacto || telefono,\n  pedido: order.pedido || '',\n  total: total,\n  desglose_texto: desglose,\n  lineas: lineas,\n  filas_carrito: filasCarrito,\n} }];"
+      }
+    },
+    {
+      "id": "ff93df2f-dbde-475a-a2e4-482fd191a2c9",
+      "name": "¿Pedido Valido?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1120, 96],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "pedido-valido",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": { "looseTypeValidation": true }
+      }
+    },
+    {
+      "id": "3f6b2bf2-967c-4168-9eb1-21225f7316a5",
+      "name": "Expandir Lineas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1344, 0],
+      "parameters": {
+        "jsCode": "// Una fila por producto: es lo que permite restar por referencia en Ventas_Bot.\nreturn ($('Validar y Calcular').first().json.lineas || []).map(function (l) {\n  return { json: l };\n});"
+      }
+    },
+    {
+      "id": "f972e90f-fc0f-4262-8ef7-e8072851b53f",
+      "name": "Guardar Ventas_Bot",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [1568, 0],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ventas_Bot"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "fecha": "={{ $json.fecha }}",
+            "pedido_id": "={{ $json.pedido_id }}",
+            "telefono": "={{ $json.telefono }}",
+            "cliente": "={{ $json.cliente }}",
+            "contacto": "={{ $json.contacto }}",
+            "default_code": "={{ $json.default_code }}",
+            "name": "={{ $json.name }}",
+            "qty": "={{ $json.qty }}",
+            "precio_unitario": "={{ $json.precio_unitario }}",
+            "subtotal": "={{ $json.subtotal }}"
+          },
+          "schema": [
+            { "id": "fecha", "displayName": "fecha", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "pedido_id", "displayName": "pedido_id", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "telefono", "displayName": "telefono", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "cliente", "displayName": "cliente", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "contacto", "displayName": "contacto", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "default_code", "displayName": "default_code", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "name", "displayName": "name", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "qty", "displayName": "qty", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "precio_unitario", "displayName": "precio_unitario", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "subtotal", "displayName": "subtotal", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "05248976-80cf-434a-8cf2-82337ab523ba",
+      "name": "Avisar Pedido (Telegram)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1792, 0],
+      "executeOnce": true,
+      "webhookId": "bdf42b82-770d-43c8-92d3-5a93697b898b",
+      "credentials": {
+        "telegramApi": {
+          "id": "fFSxTwVJ2q8Q2B3I",
+          "name": "Telegram account"
+        }
+      },
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "676905790",
+        "text": "=🛒 *NUEVO PEDIDO* `{{ $('Validar y Calcular').first().json.pedido_id }}`\n\n👤 Cliente: {{ $('Validar y Calcular').first().json.cliente }}\n📱 Teléfono: {{ $('Validar y Calcular').first().json.telefono }}\n📞 Contacto: {{ $('Validar y Calcular').first().json.contacto }}\n\n📦 Pedido:\n{{ $('Validar y Calcular').first().json.pedido }}\n\n🧾 Desglose:\n{{ $('Validar y Calcular').first().json.desglose_texto }}\n\n💰 Total: {{ $('Validar y Calcular').first().json.total }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      }
+    },
+    {
+      "id": "120c5f7e-fc3e-4cde-9103-2e7c388bf347",
+      "name": "¿Habia Carrito?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2016, 0],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "habia-carrito",
+              "leftValue": "={{ $('Validar y Calcular').first().json.filas_carrito.length }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": { "looseTypeValidation": true }
+      }
+    },
+    {
+      "id": "140d4b07-5ce5-49b0-b0ab-5df035fce42b",
+      "name": "Expandir Carrito",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2240, -96],
+      "parameters": {
+        "jsCode": "// Cerrado el pedido, el carrito de este cliente queda vacio (borrado suave qty=0).\nreturn ($('Validar y Calcular').first().json.filas_carrito || []).map(function (f) {\n  return { json: f };\n});"
+      }
+    },
+    {
+      "id": "f2b3f053-fefb-4f91-8a20-94dcef967fa8",
+      "name": "Vaciar Carrito",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [2464, -96],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Carritos"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": ["telefono", "default_code"],
+          "value": {
+            "telefono": "={{ $json.telefono }}",
+            "default_code": "={{ $json.default_code }}",
+            "name": "={{ $json.name }}",
+            "qty": "={{ $json.qty }}",
+            "precio_unitario": "={{ $json.precio_unitario }}",
+            "actualizado_en": "={{ $json.actualizado_en }}"
+          },
+          "schema": [
+            { "id": "telefono", "displayName": "telefono", "type": "string", "canBeUsedToMatch": true, "display": true, "required": false },
+            { "id": "default_code", "displayName": "default_code", "type": "string", "canBeUsedToMatch": true, "display": true, "required": false },
+            { "id": "name", "displayName": "name", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "qty", "displayName": "qty", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "precio_unitario", "displayName": "precio_unitario", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "actualizado_en", "displayName": "actualizado_en", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "57a555a8-d9bf-4066-a164-ea5db9a55067",
+      "name": "Resultado Pedido",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2688, 0],
+      "executeOnce": true,
+      "parameters": {
+        "jsCode": "const r = $('Validar y Calcular').first().json;\nreturn [{ json: {\n  ok: true,\n  pedido_id: r.pedido_id,\n  total: r.total,\n  mensaje: 'Pedido ' + r.pedido_id + ' registrado correctamente. Total ' + r.total +\n    '. Detalle:\\n' + r.desglose_texto +\n    '\\nEl carrito del cliente quedo vacio. Confirmale el pedido y su numero: ' + r.pedido_id + '.',\n} }];"
+      }
+    },
+    {
+      "id": "1a0df0bc-842f-4984-a204-98f772fd62b7",
+      "name": "Rechazar Pedido",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1344, 208],
+      "executeOnce": true,
+      "parameters": {
+        "jsCode": "// Nada se escribio: devolvemos a la IA el motivo para que se lo explique al cliente.\nconst r = $('Validar y Calcular').first().json;\nreturn [{ json: {\n  ok: false,\n  requiere_telefono: r.requiere_telefono === true,\n  mensaje: r.mensaje,\n} }];"
+      }
+    }
+  ],
+  "connections": {
+    "Datos del Pedido": {
+      "main": [[{ "node": "Leer Stock_Real", "type": "main", "index": 0 }]]
+    },
+    "Leer Stock_Real": {
+      "main": [[{ "node": "Leer Ventas_Bot", "type": "main", "index": 0 }]]
+    },
+    "Leer Ventas_Bot": {
+      "main": [[{ "node": "Leer Carritos", "type": "main", "index": 0 }]]
+    },
+    "Leer Carritos": {
+      "main": [[{ "node": "Validar y Calcular", "type": "main", "index": 0 }]]
+    },
+    "Validar y Calcular": {
+      "main": [[{ "node": "¿Pedido Valido?", "type": "main", "index": 0 }]]
+    },
+    "¿Pedido Valido?": {
+      "main": [
+        [{ "node": "Expandir Lineas", "type": "main", "index": 0 }],
+        [{ "node": "Rechazar Pedido", "type": "main", "index": 0 }]
+      ]
+    },
+    "Expandir Lineas": {
+      "main": [[{ "node": "Guardar Ventas_Bot", "type": "main", "index": 0 }]]
+    },
+    "Guardar Ventas_Bot": {
+      "main": [[{ "node": "Avisar Pedido (Telegram)", "type": "main", "index": 0 }]]
+    },
+    "Avisar Pedido (Telegram)": {
+      "main": [[{ "node": "¿Habia Carrito?", "type": "main", "index": 0 }]]
+    },
+    "¿Habia Carrito?": {
+      "main": [
+        [{ "node": "Expandir Carrito", "type": "main", "index": 0 }],
+        [{ "node": "Resultado Pedido", "type": "main", "index": 0 }]
+      ]
+    },
+    "Expandir Carrito": {
+      "main": [[{ "node": "Vaciar Carrito", "type": "main", "index": 0 }]]
+    },
+    "Vaciar Carrito": {
+      "main": [[{ "node": "Resultado Pedido", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "meta": {},
+  "pinData": {}
+}
