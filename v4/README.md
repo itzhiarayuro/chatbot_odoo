@@ -1,6 +1,23 @@
 # Chatbot Odoo v4 — Motor propio en Python, n8n como tubería
 
-## Por qué existe esta versión
+## Qué es
+
+Bot de ventas de repuestos automotrices. Funciona por WhatsApp o Telegram.
+
+**El cliente llega y:**
+
+1. Busca un producto → el bot encuentra lo que tienes en stock (no devuelve todo el catálogo)
+2. Agrega al carrito → valida disponibilidad real
+3. Confirma → recibe comprobante PDF con datos de pago
+4. Envía foto del pago → se valida (demo aprueba solo, producción lo revisa el vendedor)
+5. Recibe factura → PDF numerado automático, o integrado con tu servicio (Siigo, Alegra, Odoo, etc.)
+6. Sigue el envío → ve en tiempo real dónde está, recibe un mapa interactivo, confirma entrega
+
+**Todo bajo demanda** — cambias una línea en `.env` y pasas de Google Sheets a Odoo, de factura propia a servicio externo, de Telegram a WhatsApp.
+
+---
+
+## Por qué existe v4
 
 El bot v2 cayó en medio de una presentación con el error:
 
@@ -15,7 +32,7 @@ Cuatro causas reales (no síntomas):
 3. **`consultar_stock` sin filtro.** Pedir "balatas" devolvía todo el catálogo.
 4. **Tono robótico.** El mismo saludo tres veces, el catálogo en viñetas dos veces.
 
-v4 arregla todo eso y mueve la lógica de negocio a Python, donde es fácil corregir un bug sin tocar once flujos de n8n.
+v4 arregla todo eso y mueve **toda la lógica de negocio a Python**, donde es fácil corregir un bug sin tocar once flujos de n8n.
 
 ---
 
@@ -48,12 +65,162 @@ Todo en un `.env`. Cambiar de canal, de backend o de facturación es cambiar **u
 | Variable | Valores | Qué cambia |
 |---|---|---|
 | `CANAL` | `telegram` \| `whatsapp` | Canal por defecto |
-| `BACKEND` | `sheets` \| `odoo` | Dónde viven stock, pedidos y envíos |
+| `BACKEND` | `sheets` \| `odoo` \| `memoria` | Dónde viven stock, pedidos y envíos |
 | `FACTURACION` | `pdf` \| `externo` | PDF propio, o el servicio que ya tenga el cliente |
 | `LOGISTICA` | `simulada` \| `odoo` | Simulador de demo vs. Inventario real de Odoo |
 | `DEMO_MINUTOS_ENTREGA` | `10` | Comprime días a minutos para la demo |
 | `PAGO_AUTOVALIDAR` | `true` \| `false` | Demo aprueba solo; producción lo revisa el vendedor |
-| `IA_ORDEN` | lista | Orden de rotación de modelos |
+| `IA_ORDEN` | `groq,nvidia,groq_respaldo` | Orden de rotación de proveedores de IA |
+
+### Cómo cambiar cada switch
+
+#### 1. **Facturación** — PDF propio vs. servicio externo
+
+**Opción A: PDF propio** (por defecto, gratis)
+```bash
+FACTURACION=pdf
+FACTURA_NUMERADOR=1000        # Número de factura inicial
+FACTURA_LEYENDA="Documento de venta"
+```
+El bot genera PDFs numerados automático. Cada factura es una serie (FV-1000, FV-1001, etc.).
+
+**Opción B: Tu servicio de facturación** (Siigo, Alegra, Factus, Odoo, etc.)
+```bash
+FACTURACION=externo
+FACTURA_EXTERNA_URL=https://tu-servicio.com/api/facturas
+```
+El bot llama a tu servicio con:
+```json
+POST /api/facturas
+{
+  "numero": "FV-1000",
+  "cliente": "Juan García",
+  "items": [...],
+  "total": 150000,
+  "pdf_base64": "JVBERi0xLjQ..."
+}
+```
+Tu servicio devuelve:
+```json
+{
+  "numero": "FV-1000",
+  "validez": "fiscal",
+  "pdf_base64": "..."
+}
+```
+Si tu servicio falla, **el bot igual emite la factura propia** y sigue adelante. El cliente no se entera.
+
+#### 2. **Logística** — Demo vs. Real
+
+**Opción A: Simulador** (para demostración)
+```bash
+LOGISTICA=simulada
+DEMO_MINUTOS_ENTREGA=10      # Todo el ciclo cabe en 10 minutos reales
+```
+Los estados avanzan por tiempo transcurrido:
+- 0 min: "Confirmado, lo estamos alistando"
+- 1 min (10% del tiempo): "En alistamiento"
+- 2.5 min (25%): "Salió de bodega" + mapa
+- 7.5 min (75%): "Ya casi"
+- 10 min (100%): "Llegó, ¿confirmas?"
+
+El cliente ve un mapa en tiempo real interpolado entre bodega y destino.
+
+**Opción B: Odoo Inventario real** (cuando compren el plan de pago)
+```bash
+LOGISTICA=odoo
+BACKEND=odoo
+ODOO_URL=https://tu-odoo.com
+ODOO_DB=base_de_datos
+ODOO_USUARIO=api_user
+ODOO_CONTRASENA=api_password
+```
+El bot lee envíos reales de Odoo y los estados se actualizan por los cambios en Inventario.
+
+#### 3. **WhatsApp** — Cómo activar
+
+**Paso 1: Cambiar el canal**
+```bash
+CANAL=whatsapp
+```
+
+**Paso 2: Conectar Meta WhatsApp Cloud API**
+
+En n8n, el flujo `02-enviar-mensaje.json` detecta el canal y enruta así:
+
+- **Telegram**: escribe cuando quiera, sin restricciones
+- **WhatsApp**: dentro de la ventana de 24 h → mensaje normal
+- **WhatsApp fuera de 24 h**: solo plantillas aprobadas por Meta (templates)
+
+**Paso 3: Configurar credenciales en n8n**
+```
+Meta API Token: Tu token de WhatsApp Cloud
+Teléfono ID: ID de tu número de negocio
+```
+
+**Paso 4: Verificar que el flujo ruta bien**
+
+El flujo 02 tiene un nodo "Si canal" que envía a:
+- `Telegram Send` → usa la API de Telegram
+- `WhatsApp Send` → usa la API de Meta
+
+En producción, diferencia entre:
+- `tipo: "texto"` → mensaje normal (dentro de 24 h)
+- `tipo: "plantilla"` → template aprobada (fuera de 24 h)
+
+Para fuera de 24 h, crea una plantilla en Meta:
+
+```
+Hola {{1}},
+
+Tu pedido #{{2}} está en camino.
+Estimado de entrega: {{3}} min.
+
+Ver envío: {{4}}
+```
+
+Luego en el código, cuando pase 24 h desde el último mensaje del cliente:
+```python
+mensaje = Mensaje(
+    tipo="plantilla",
+    template_name="pedido_en_ruta",
+    parametros=["Juan", "PED-1000", "15", "maps.google.com/..."]
+)
+```
+
+---
+
+## Qué falta (pendientes de implementación)
+
+### Código pendiente
+
+- [ ] **WhatsApp nativo** — Actualmente es un stub en el flujo 02. Necesita la integración real con Meta Cloud API.
+- [ ] **Proactivo** (configuración existe, no implementado):
+  - Carrito quieto 2 h → mensaje de retoma
+  - Cotización sin respuesta 24 h → seguimiento
+  - Pedido entregado → pedir reseña
+- [ ] **`PAGO_LEER_COMPROBANTE`** — Modelo de visión que lee el monto del comprobante y lo compara con el total del pedido (validación automática del pago).
+- [ ] **BackendOdoo** contra instancia real — Está escrito pero nunca se ha ejecutado en Odoo. Falta pruebas contra un servidor Odoo vivo.
+
+### Configuración requerida (no código)
+
+- [ ] Importar los 5 JSON de `v4/n8n/` en la instancia de n8n
+- [ ] Variables en n8n:
+  - `API_URL` → URL de tu Cloud Run
+  - `API_TOKEN` → token de autenticación
+  - `N8N_WEBHOOK_ENVIAR_URL` → webhook del flujo 02
+- [ ] Credenciales:
+  - **Telegram**: `TELEGRAM_BOT_TOKEN` (de BotFather)
+  - **WhatsApp**: Meta API token y teléfono ID
+  - **Google Sheets**: `SHEETS_DOCUMENTO_ID` (ID del documento compartido)
+  - **Groq**: `GROQ_API_KEY` (de https://console.groq.com)
+  - **NVIDIA NIM** (opcional): `NVIDIA_API_KEY`
+  - **Odoo**: URL, usuario, contraseña (si usas BACKEND=odoo)
+
+### Despliegue
+
+- [ ] Cloud Run: `gcloud run deploy ...` (ver paso a paso abajo)
+- [ ] Cloud Scheduler: Job que POST a `/logistica/tick` cada minuto (o usar flujo n8n 05)
 
 ---
 
@@ -85,6 +252,80 @@ gcloud scheduler jobs create http tick-logistica \
 
 El `Dockerfile` es estándar. Solo cambia las variables de entorno en el dashboard.
 Para el tick de logística, activar el flujo n8n `05-tick-logistica.json`.
+
+---
+
+---
+
+## Primeros pasos
+
+### 1. Clonar y configurar localmente
+
+```bash
+git clone https://github.com/itzhiarayuro/chatbot_odoo.git
+cd chatbot_odoo/v4
+
+# Copiar ejemplo de configuración
+cp api/.env.ejemplo api/.env
+
+# Instalar dependencias
+pip install -r api/requirements.txt
+```
+
+### 2. Ver el bot en acción (sin credenciales)
+
+```bash
+# Demo local — ciclo completo sin Telegram, sin Sheets, sin IA real
+MODO_SIMULADO=true python -m api.demo_local
+```
+
+Te pedirá:
+```
+¿Qué buscas?
+> balatas versa
+```
+
+Verás el flujo completo: búsqueda, carrito, pedido, pago, factura, envío simulado.
+
+### 3. Ejecutar tests
+
+```bash
+# 27 tests en verde (sin credenciales)
+pytest api/tests/ -v
+
+# Tests específicos
+pytest api/tests/test_catalogo.py -v     # búsqueda difusa
+pytest api/tests/test_logistica.py -v    # máquina de estados
+pytest api/tests/test_pdf.py -v          # generación de PDFs
+```
+
+### 4. Servidor local para desarrollo
+
+```bash
+# Edita api/.env con tus valores:
+# GROQ_API_KEY=gsk_...
+# BACKEND=memoria (o sheets/odoo)
+
+uvicorn api.main:app --reload --env-file api/.env
+```
+
+El servidor corre en `http://localhost:8000`.
+
+Endpoints:
+- `POST /chat` → conversación
+- `POST /pagos/comprobante` → valida foto de pago
+- `GET /logistica/tick` → avanza envíos
+- `GET /stock/sync` → sincroniza inventario
+- `GET /health` → status del servidor
+
+### 5. Conectar n8n localmente (opcional)
+
+1. Levanta n8n: `docker run -it -p 5678:5678 n8n`
+2. En n8n, crea credenciales HTTP:
+   - URL base: `http://localhost:8000`
+   - Token: el que pusiste en `API_TOKEN`
+3. Importa los 5 flujos de `v4/n8n/*.json`
+4. Prueba: abre Telegram, manda un mensaje al bot
 
 ---
 
@@ -128,18 +369,116 @@ Variables de entorno en n8n:
 
 ---
 
+---
+
 ## Guion de demo (10 minutos)
 
-1. **Catálogo** — *"¿qué balatas tienen para Nissan Versa?"* → responde con 2 opciones, en prosa, no en lista
-2. **Carrito** — *"deme 2 balatas delanteras"* → carrito guardado
-3. **Pedido** — *"confirmo"* → comprobante PDF en el chat con los datos de pago
-4. **Pago** — enviar una foto de comprobante → factura PDF en segundos
-5. **Logística** — *"¿cuándo llega?"* → enlace de mapa con posición en tiempo real
-6. **Entrega** — el bot pregunta si llegó → cliente confirma → cierre del ciclo
+Perfecto para ruedas de negocios, presentaciones o validación con clientes.
 
-Demostrar los switches en vivo:
-- Cambiar `PAGO_AUTOVALIDAR=false` → el pago requiere aprobación del vendedor
-- Cambiar `DEMO_MINUTOS_ENTREGA=1` → el pedido "llega" en 60 segundos
+1. **Catálogo** — *"¿qué balatas tienen para Nissan Versa?"*
+   - Bot responde con 2 opciones, en prosa, no en lista
+   - Muestra disponibilidad real
+
+2. **Carrito** — *"deme 2 balatas delanteras"*
+   - Carrito guardado localmente
+   - Bot confirma: "Tengo 2 en stock, van a quedar 1 disponible"
+
+3. **Pedido** — *"confirmo"*
+   - Comprobante PDF en el chat con los datos de pago
+   - Número de pedido, cliente, items, total, cta. bancaria
+
+4. **Pago** — envía una foto del comprobante
+   - En demo aprueba automático (PAGO_AUTOVALIDAR=true)
+   - Factura PDF generada en segundos
+
+5. **Logística** — *"¿cuándo llega?"*
+   - Bot responde con estado (alistamiento, en ruta, etc.)
+   - Envía enlace de Google Maps con posición en tiempo real
+   - Avanza en tiempo real
+
+6. **Entrega** — después de DEMO_MINUTOS_ENTREGA minutos
+   - Bot pregunta: "¿me confirmas que lo recibiste?"
+   - Cliente confirma → ciclo cerrado
+
+### Switches en vivo (para impresionar)
+
+Pausa la demo y edita `api/.env`:
+
+```bash
+# ANTES
+PAGO_AUTOVALIDAR=true
+DEMO_MINUTOS_ENTREGA=10
+
+# DESPUÉS
+PAGO_AUTOVALIDAR=false      # Ahora el vendedor aprueba pagos manualmente
+DEMO_MINUTOS_ENTREGA=1      # El pedido "llega" en 60 segundos
+FACTURACION=externo         # Factura desde tu servicio (si lo tienes)
+CANAL=whatsapp              # Bot contesta por WhatsApp (si está configurado)
+```
+
+Reinicia el servidor y el cliente ve los cambios sin rediseño.
+
+---
+
+## Troubleshooting
+
+Errores comunes y soluciones. Para casos más específicos, ver `TROUBLESHOOTING.md`.
+
+### "ModuleNotFoundError: No module named 'api'"
+```bash
+# Asegúrate de estar en v4/
+cd chatbot_odoo/v4
+python -m api.demo_local      # ✓ Correcto
+```
+
+### "GROQ_API_KEY not found"
+```bash
+# En demo, no lo necesitas
+MODO_SIMULADO=true python -m api.demo_local
+
+# En producción, agrégalo a api/.env
+GROQ_API_KEY=gsk_...
+```
+
+### "Tests fallan con 'no such table'"
+```bash
+# Los tests corren en memoria, sin Sheets ni Odoo
+# Si falla, probablemente hay un cambio que rompió la interfaz Backend
+# Revisa:
+cat api/tests/conftest.py      # Configuración de test
+pytest api/tests/ -v           # Ejecuta todos
+```
+
+### "El bot responde con 'Hubo un error'"
+1. Revisa logs: `cat logs/bot.log` (si está configurado)
+2. Verifica que Groq/NVIDIA estén UP
+3. Si todos los proveedores fallan, ve a `ia/persona.py` para la frase de emergencia
+
+### "n8n no se conecta a la API"
+```bash
+# En n8n, verifica la URL y token
+# Si corres localmente:
+API_URL=http://localhost:8000
+API_TOKEN=<el mismo de api/.env>
+
+# Si desplegaste:
+API_URL=https://tu-cloud-run.run.app
+API_TOKEN=<el mismo de api/.env>
+
+# Prueba conectividad:
+curl -X POST http://localhost:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"usuario":"test","mensaje":"hola"}'
+```
+
+---
+
+## Documentación profunda
+
+- **`DECISIONES.md`** — Por qué está diseñado así (arquitectura, trade-offs, historias de bugs)
+- **`TROUBLESHOOTING.md`** — Errores concretos y cómo debuggearlos
+- **`../AGENTS.md`** — Estructura del proyecto, comandos, switches (siempre leer primero)
+- **`../AIMemory/ESTADO.md`** — Estado actual, qué funciona, qué falta
 
 ---
 
