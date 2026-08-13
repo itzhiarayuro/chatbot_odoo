@@ -39,5 +39,6 @@ AGENTS.local.md
 .coverage
 htmlcov/
 
-# Logs
+# Logs (but not AIMemory/work.log)
 *.log
+!AIMemory/work.log

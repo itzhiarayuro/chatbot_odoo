@@ -1,0 +1,8 @@
+# Bitácora — solo añadir al final, nunca reescribir
+# Formato: FECHA · AGENTE · QUÉ PASÓ
+# Cuando pase de ~50 líneas, mover las viejas a archive/work-AAAA-MM.log
+
+2026-08-13 · claude-code · Análisis del fallo de la demo v2: `failed_generation` de Groq. Cuatro causas raíz identificadas (proveedor único, memoria envenenada con tool_calls, búsqueda sin filtro, tono robótico).
+2026-08-13 · claude-code · v4 construido completo: motor Python (FastAPI), rotación de IA con circuit breaker, 5 flujos n8n delgados, ciclo pago→factura→logística, 27 tests en verde. PR #2 mergeado a main.
+2026-08-13 · claude-code · Añadido .gitignore (Python, .env, venv).
+2026-08-13 · claude-code · Documentación reestructurada para no gastar contexto: AGENTS.md como fuente de verdad corta, CLAUDE.md como wrapper, DECISIONES.md y TROUBLESHOOTING.md bajo demanda, AIMemory/ para estado entre sesiones. PR #3 mergeado a main.

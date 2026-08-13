@@ -5,8 +5,9 @@
 
 ## Dónde va el proyecto
 
-v4 está **completo y mergeado en `main`** (PR #2). Motor Python con todo el
-negocio, n8n reducido a 5 flujos delgados. 27 tests en verde.
+v4 **código y documentación completos en `main`** (PR #2 + PR #3). Motor Python con
+negocio, n8n reducido a 5 flujos delgados. Documentación por capas: AGENTS.md
+(siempre), ESTADO.md (aquí), detalles bajo demanda. 27 tests en verde.
 
 ## Qué funciona hoy
 
