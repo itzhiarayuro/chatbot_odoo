@@ -6,3 +6,4 @@
 2026-08-13 · claude-code · v4 construido completo: motor Python (FastAPI), rotación de IA con circuit breaker, 5 flujos n8n delgados, ciclo pago→factura→logística, 27 tests en verde. PR #2 mergeado a main.
 2026-08-13 · claude-code · Añadido .gitignore (Python, .env, venv).
 2026-08-13 · claude-code · Documentación reestructurada para no gastar contexto: AGENTS.md como fuente de verdad corta, CLAUDE.md como wrapper, DECISIONES.md y TROUBLESHOOTING.md bajo demanda, AIMemory/ para estado entre sesiones. PR #3 mergeado a main.
+2026-08-13 · claude-code · README.md completamente reescrito: qué hace el bot (ciclo completo), cómo cambiar cada switch (facturación/logística/WhatsApp), qué falta, primeros pasos, guion de demo, troubleshooting. Proyecto pronto para clonar y empezar inmediatamente. PR #5 mergeado a main.
