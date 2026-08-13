@@ -112,7 +112,7 @@
       "position": [896, 96],
       "executeOnce": true,
       "parameters": {
-        "jsCode": "// Cierre de pedido con revalidacion de stock.\n// El telefono lo inyecta el flujo principal (Resolver Cliente), nunca la IA.\nconst order = $('Datos del Pedido').first().json;\nconst telefono = String(order.telefono || '').trim();\n\nif (!telefono) {\n  return [{ json: {\n    ok: false,\n    requiere_telefono: true,\n    mensaje: 'Necesito el numero de telefono del cliente antes de registrar el pedido.',\n    lineas: [], filas_carrito: [],\n  } }];\n}\n\nlet items = order.items;\nif (typeof items === 'string' && items.trim()) {\n  try { items = JSON.parse(items); } catch (e) { items = null; }\n}\n\n// Carrito guardado de ESTE telefono\nconst carrito = [];\nfor (const r of $('Leer Carritos').all()) {\n  const j = r.json || {};\n  if (!j.default_code) continue;\n  if (String(j.telefono || '').trim() !== telefono) continue;\n  const q = Number(j.qty) || 0;\n  if (q <= 0) continue;\n  carrito.push({ default_code: j.default_code, name: j.name, qty: q, precio_unitario: Number(j.precio_unitario) || 0 });\n}\n\n// Si la IA no manda items explicitos, se cierra el carrito guardado.\nlet pedidoItems = [];\nif (Array.isArray(items) && items.length > 0) {\n  pedidoItems = items.map(function (it) {\n    return { default_code: String(it.default_code || '').trim(), qty: Number(it.qty) };\n  });\n} else {\n  pedidoItems = carrito.map(function (c) { return { default_code: c.default_code, qty: c.qty }; });\n}\n\nif (pedidoItems.length === 0) {\n  return [{ json: {\n    ok: false,\n    mensaje: 'No hay productos que registrar: el carrito esta vacio y no se indicaron items.',\n    lineas: [], filas_carrito: [],\n  } }];\n}\n\n// Disponible real en el instante del cierre\nconst soldByCode = {};\nfor (const r of $('Leer Ventas_Bot').all()) {\n  const j = r.json || {};\n  if (!j.default_code) continue;\n  soldByCode[j.default_code] = (soldByCode[j.default_code] || 0) + (Number(j.qty) || 0);\n}\nconst stockByCode = {};\nfor (const r of $('Leer Stock_Real').all()) {\n  const j = r.json || {};\n  if (j.default_code) stockByCode[j.default_code] = j;\n}\n\n// Agrupar por referencia por si llega repetida\nconst pedidos = {};\nfor (const it of pedidoItems) {\n  if (!it.default_code) throw new Error('Item sin default_code en el pedido.');\n  if (!Number.isFinite(it.qty) || it.qty <= 0) {\n    throw new Error('Cantidad invalida para ' + it.default_code + '.');\n  }\n  pedidos[it.default_code] = (pedidos[it.default_code] || 0) + it.qty;\n}\n\nconst pedidoId = String($execution.id);\nconst fecha = new Date().toISOString();\nconst faltantes = [];\nconst lineas = [];\nlet total = 0;\n\nfor (const code of Object.keys(pedidos)) {\n  const qty = pedidos[code];\n  const row = stockByCode[code];\n  if (!row) {\n    faltantes.push(code + ': no existe en el inventario');\n    continue;\n  }\n  const disponible = (Number(row.qty_available) || 0) - (soldByCode[code] || 0);\n  // Revalidacion critica con varios clientes a la vez: entre que el cliente vio\n  // el stock y confirma, otro pudo llevarse las mismas unidades.\n  if (qty > disponible) {\n    faltantes.push(row.name + ' (' + code + '): pidio ' + qty + ' y solo quedan ' + Math.max(0, disponible));\n    continue;\n  }\n  const precio = Number(row.list_price) || 0;\n  const subtotal = Number((qty * precio).toFixed(2));\n  total += subtotal;\n  lineas.push({\n    fecha: fecha,\n    pedido_id: pedidoId,\n    telefono: telefono,\n    cliente: order.cliente || '',\n    contacto: order.contacto || telefono,\n    pedido: order.pedido || '',\n    default_code: code,\n    name: row.name,\n    qty: qty,\n    precio_unitario: precio,\n    subtotal: subtotal,\n  });\n}\n\nif (faltantes.length > 0) {\n  return [{ json: {\n    ok: false,\n    mensaje: 'NO se registro el pedido por falta de stock:\\n- ' + faltantes.join('\\n- ') +\n      '\\nAvisa al cliente y confirma cantidades nuevas antes de reintentar.',\n    lineas: [], filas_carrito: [],\n  } }];\n}\n\ntotal = Number(total.toFixed(2));\nconst desglose = lineas.map(function (l) {\n  return l.qty + ' x ' + l.name + ' (' + l.default_code + ') @ ' + l.precio_unitario + ' = ' + l.subtotal;\n}).join('\\n');\nfor (const l of lineas) {\n  l.total = total;\n  l.desglose_texto = desglose;\n}\n\n// Lineas de carrito a cerrar (borrado suave)\nconst ahora = new Date().toISOString();\nconst filasCarrito = carrito.map(function (c) {\n  return {\n    telefono: telefono,\n    default_code: c.default_code,\n    name: c.name,\n    qty: 0,\n    precio_unitario: c.precio_unitario,\n    actualizado_en: ahora,\n  };\n});\n\nreturn [{ json: {\n  ok: true,\n  pedido_id: pedidoId,\n  telefono: telefono,\n  cliente: order.cliente || '',\n  contacto: order.contacto || telefono,\n  pedido: order.pedido || '',\n  total: total,\n  desglose_texto: desglose,\n  lineas: lineas,\n  filas_carrito: filasCarrito,\n} }];"
+        "jsCode": "// Cierre de pedido con revalidacion de stock.\n// El telefono lo inyecta el flujo principal (Resolver Cliente), nunca la IA.\nconst order = $('Datos del Pedido').first().json;\nconst telefono = String(order.telefono || '').trim();\n\nif (!telefono) {\n  return [{ json: {\n    ok: false,\n    requiere_telefono: true,\n    mensaje: 'Necesito el numero de telefono del cliente antes de registrar el pedido.',\n    lineas: [], filas_carrito: [],\n  } }];\n}\n\nlet items = order.items;\nif (typeof items === 'string' && items.trim()) {\n  try { items = JSON.parse(items); } catch (e) { items = null; }\n}\n\n// Carrito guardado de ESTE telefono\nconst carrito = [];\nfor (const r of $('Leer Carritos').all()) {\n  const j = r.json || {};\n  if (!j.default_code) continue;\n  if (String(j.telefono || '').trim() !== telefono) continue;\n  const q = Number(j.qty) || 0;\n  if (q <= 0) continue;\n  carrito.push({ default_code: j.default_code, name: j.name, qty: q, precio_unitario: Number(j.precio_unitario) || 0 });\n}\n\n// Si la IA no manda items explicitos, se cierra el carrito guardado.\nlet pedidoItems = [];\nif (Array.isArray(items) && items.length > 0) {\n  pedidoItems = items.map(function (it) {\n    return { default_code: String(it.default_code || '').trim(), qty: Number(it.qty) };\n  });\n} else {\n  pedidoItems = carrito.map(function (c) { return { default_code: c.default_code, qty: c.qty }; });\n}\n\nif (pedidoItems.length === 0) {\n  return [{ json: {\n    ok: false,\n    mensaje: 'No hay productos que registrar: el carrito esta vacio y no se indicaron items.',\n    lineas: [], filas_carrito: [],\n  } }];\n}\n\n// Disponible real en el instante del cierre\nconst soldByCode = {};\nfor (const r of $('Leer Ventas_Bot').all()) {\n  const j = r.json || {};\n  if (!j.default_code) continue;\n  soldByCode[j.default_code] = (soldByCode[j.default_code] || 0) + (Number(j.qty) || 0);\n}\nconst stockByCode = {};\nfor (const r of $('Leer Stock_Real').all()) {\n  const j = r.json || {};\n  if (j.default_code) stockByCode[j.default_code] = j;\n}\n\n// Agrupar por referencia por si llega repetida\nconst pedidos = {};\nfor (const it of pedidoItems) {\n  if (!it.default_code) throw new Error('Item sin default_code en el pedido.');\n  if (!Number.isFinite(it.qty) || it.qty <= 0) {\n    throw new Error('Cantidad invalida para ' + it.default_code + '.');\n  }\n  pedidos[it.default_code] = (pedidos[it.default_code] || 0) + it.qty;\n}\n\nconst pedidoId = String($execution.id);\nconst fecha = new Date().toISOString();\nconst faltantes = [];\nconst lineas = [];\nlet total = 0;\n\nfor (const code of Object.keys(pedidos)) {\n  const qty = pedidos[code];\n  const row = stockByCode[code];\n  if (!row) {\n    faltantes.push(code + ': no existe en el inventario');\n    continue;\n  }\n  const disponible = (Number(row.qty_available) || 0) - (soldByCode[code] || 0);\n  // Revalidacion critica con varios clientes a la vez: entre que el cliente vio\n  // el stock y confirma, otro pudo llevarse las mismas unidades.\n  if (qty > disponible) {\n    faltantes.push(row.name + ' (' + code + '): pidio ' + qty + ' y solo quedan ' + Math.max(0, disponible));\n    continue;\n  }\n  const precio = Number(row.list_price) || 0;\n  const subtotal = Number((qty * precio).toFixed(2));\n  total += subtotal;\n  lineas.push({\n    fecha: fecha,\n    pedido_id: pedidoId,\n    telefono: telefono,\n    cliente: order.cliente || '',\n    contacto: order.contacto || telefono,\n    pedido: order.pedido || '',\n    default_code: code,\n    name: row.name,\n    qty: qty,\n    precio_unitario: precio,\n    subtotal: subtotal,\n  });\n}\n\nif (faltantes.length > 0) {\n  return [{ json: {\n    ok: false,\n    mensaje: 'NO se registro el pedido por falta de stock:\\n- ' + faltantes.join('\\n- ') +\n      '\\nAvisa al cliente y confirma cantidades nuevas antes de reintentar.',\n    lineas: [], filas_carrito: [],\n  } }];\n}\n\ntotal = Number(total.toFixed(2));\nconst desglose = lineas.map(function (l) {\n  return l.qty + ' x ' + l.name + ' (' + l.default_code + ') @ ' + l.precio_unitario + ' = ' + l.subtotal;\n}).join('\\n');\nfor (const l of lineas) {\n  l.total = total;\n  l.desglose_texto = desglose;\n}\n\n// El aviso al vendedor se monta aqui para que el escapado HTML viva en un solo\n// sitio; Enviar Mensaje solo transporta el texto ya listo, sea cual sea el canal.\nfunction esc(s) {\n  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\nconst avisoVendedor = '🛒 <b>NUEVO PEDIDO</b> ' + esc(pedidoId) + '\\n\\n' +\n  '👤 Cliente: ' + esc(order.cliente || '') + '\\n' +\n  '📱 Telefono: ' + esc(telefono) + '\\n' +\n  '📞 Contacto: ' + esc(order.contacto || telefono) + '\\n\\n' +\n  '📦 Pedido:\\n' + esc(order.pedido || '') + '\\n\\n' +\n  '🧾 Desglose:\\n' + esc(desglose) + '\\n\\n' +\n  '💰 Total: ' + total;\n\n// Lineas de carrito a cerrar (borrado suave)\nconst ahora = new Date().toISOString();\nconst filasCarrito = carrito.map(function (c) {\n  return {\n    telefono: telefono,\n    default_code: c.default_code,\n    name: c.name,\n    qty: 0,\n    precio_unitario: c.precio_unitario,\n    actualizado_en: ahora,\n  };\n});\n\nreturn [{ json: {\n  ok: true,\n  pedido_id: pedidoId,\n  telefono: telefono,\n  cliente: order.cliente || '',\n  contacto: order.contacto || telefono,\n  pedido: order.pedido || '',\n  total: total,\n  desglose_texto: desglose,\n  aviso_vendedor: avisoVendedor,\n  lineas: lineas,\n  filas_carrito: filasCarrito,\n} }];"
       }
     },
     {
@@ -209,27 +209,36 @@
     },
     {
       "id": "05248976-80cf-434a-8cf2-82337ab523ba",
-      "name": "Avisar Pedido (Telegram)",
-      "type": "n8n-nodes-base.telegram",
+      "name": "Avisar al Vendedor",
+      "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.2,
       "position": [1792, 0],
       "executeOnce": true,
-      "webhookId": "bdf42b82-770d-43c8-92d3-5a93697b898b",
-      "credentials": {
-        "telegramApi": {
-          "id": "fFSxTwVJ2q8Q2B3I",
-          "name": "Telegram account"
-        }
-      },
       "parameters": {
-        "resource": "message",
-        "operation": "sendMessage",
-        "chatId": "676905790",
-        "text": "=🛒 *NUEVO PEDIDO* `{{ $('Validar y Calcular').first().json.pedido_id }}`\n\n👤 Cliente: {{ $('Validar y Calcular').first().json.cliente }}\n📱 Teléfono: {{ $('Validar y Calcular').first().json.telefono }}\n📞 Contacto: {{ $('Validar y Calcular').first().json.contacto }}\n\n📦 Pedido:\n{{ $('Validar y Calcular').first().json.pedido }}\n\n🧾 Desglose:\n{{ $('Validar y Calcular').first().json.desglose_texto }}\n\n💰 Total: {{ $('Validar y Calcular').first().json.total }}",
-        "additionalFields": {
-          "appendAttribution": false,
-          "parse_mode": "Markdown"
-        }
+        "mode": "once",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_enviar_mensaje_v3",
+          "cachedResultName": "Enviar Mensaje v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "canal": "telegram",
+            "destino": "676905790",
+            "tipo": "texto",
+            "texto": "={{ $('Validar y Calcular').first().json.aviso_vendedor }}"
+          },
+          "schema": [
+            { "id": "canal", "displayName": "canal", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "destino", "displayName": "destino", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "tipo", "displayName": "tipo", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "texto", "displayName": "texto", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": { "waitForSubWorkflow": true }
       }
     },
     {
@@ -366,9 +375,9 @@
       "main": [[{ "node": "Guardar Ventas_Bot", "type": "main", "index": 0 }]]
     },
     "Guardar Ventas_Bot": {
-      "main": [[{ "node": "Avisar Pedido (Telegram)", "type": "main", "index": 0 }]]
+      "main": [[{ "node": "Avisar al Vendedor", "type": "main", "index": 0 }]]
     },
-    "Avisar Pedido (Telegram)": {
+    "Avisar al Vendedor": {
       "main": [[{ "node": "¿Habia Carrito?", "type": "main", "index": 0 }]]
     },
     "¿Habia Carrito?": {
