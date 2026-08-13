@@ -224,12 +224,191 @@ mensaje = Mensaje(
 
 ---
 
-## Despliegue — Google Cloud Run (recomendado)
+---
+
+## Despliegue — Google Cloud Run (paso a paso)
 
 Cloud Run arranca en 2-5 s (vs. ~50 s de Render free). La cuenta de servicio para Sheets sale de la misma consola.
 
+### 0. Requisitos previos
+
+1. **Tener Google Cloud Console abierta** — https://console.cloud.google.com
+2. **Crear un proyecto** o usar uno existente
+3. **Instalar gcloud CLI** — https://cloud.google.com/sdk/docs/install
+4. **Autenticarse:**
+   ```bash
+   gcloud auth login
+   gcloud config set project MI_PROYECTO_ID
+   ```
+
+### 1. Preparar el archivo `.env`
+
 ```bash
-# 1. Construir y publicar la imagen
+cd chatbot_odoo/v4/api
+
+# Editar .env con tus valores reales
+cat > .env << 'EOF'
+# Configuración básica
+BACKEND=sheets              # o memoria, odoo
+CANAL=telegram              # o whatsapp
+FACTURACION=pdf             # o externo
+LOGISTICA=simulada          # o odoo
+DEMO_MINUTOS_ENTREGA=10
+
+# IAs
+IA_ORDEN=groq,nvidia,groq_respaldo
+GROQ_API_KEY=gsk_...        # Tu API key de Groq
+NVIDIA_API_KEY=              # Opcional
+
+# Telegram
+TELEGRAM_BOT_TOKEN=123456:ABC...
+
+# Google Sheets (si BACKEND=sheets)
+SHEETS_DOCUMENTO_ID=1abc...xyz
+GOOGLE_APPLICATION_CREDENTIALS=/path/o/variable
+
+# Pagos
+PAGO_AUTOVALIDAR=true       # false en producción
+
+# n8n webhook
+N8N_WEBHOOK_ENVIAR_URL=https://tu-n8n.app.n8n.cloud/webhook/...
+
+# API
+API_TOKEN=tu-token-secreto-aqui
+PORT=8080
+EOF
+```
+
+### 2. Construir la imagen Docker
+
+```bash
+# Desde chatbot_odoo/v4/
+gcloud builds submit --tag gcr.io/TU_PROYECTO_ID/chatbot-odoo api/
+
+# Esto:
+# - Sube el código a Cloud Build
+# - Construye la imagen usando el Dockerfile
+# - La guarda en Container Registry
+# - Tarda ~2 minutos la primera vez
+```
+
+### 3. Desplegar a Cloud Run
+
+```bash
+gcloud run deploy chatbot-odoo \
+  --image gcr.io/TU_PROYECTO_ID/chatbot-odoo \
+  --platform managed \
+  --region us-central1 \
+  --allow-unauthenticated \
+  --memory 512Mi \
+  --timeout 3600 \
+  --set-env-vars "BACKEND=sheets,CANAL=telegram,FACTURACION=pdf,..." \
+  --update-env-vars GROQ_API_KEY=gsk_...,TELEGRAM_BOT_TOKEN=123...,etc
+```
+
+**O más simple**, si tienes el `.env` configurado:
+
+```bash
+# Convertir .env a variables para Cloud Run
+ENV_VARS=$(cat api/.env | grep -v '^#' | grep -v '^$' | tr '\n' ',' | sed 's/,$//')
+
+gcloud run deploy chatbot-odoo \
+  --image gcr.io/TU_PROYECTO_ID/chatbot-odoo \
+  --platform managed \
+  --region us-central1 \
+  --allow-unauthenticated \
+  --set-env-vars "$ENV_VARS"
+```
+
+**Después del deploy:**
+- gcloud te dará la URL: `https://chatbot-odoo-xxx.run.app`
+- El servicio está vivo inmediatamente
+- Prueba: `curl https://chatbot-odoo-xxx.run.app/health`
+
+### 4. Configurar Cloud Scheduler (para logística)
+
+El `/logistica/tick` debe correr cada minuto para avanzar los envíos:
+
+```bash
+gcloud scheduler jobs create http tick-logistica \
+  --schedule "* * * * *" \
+  --uri "https://chatbot-odoo-xxx.run.app/logistica/tick" \
+  --http-method GET \
+  --headers "x-api-key=TU_API_TOKEN" \
+  --location us-central1
+```
+
+Si no funciona la primera vez:
+```bash
+# Probar manualmente
+gcloud scheduler jobs run tick-logistica --location us-central1
+
+# Ver logs
+gcloud scheduler jobs list
+```
+
+### 5. Conectar Telegram
+
+En BotFather en Telegram:
+```
+/setwebhook
+https://chatbot-odoo-xxx.run.app/chat
+```
+
+O si n8n es tu intermediario, configurar n8n para que:
+- Reciba de Telegram
+- POST a `https://chatbot-odoo-xxx.run.app/chat`
+- Devuelva la respuesta
+
+### 6. Conectar Odoo (webhook de stock)
+
+En Odoo, crear acción automatizada que POST a:
+```
+https://chatbot-odoo-xxx.run.app/stock/sync
+```
+
+Con el payload de producto:
+```json
+{
+  "default_code": "AMO-JT-TR",
+  "name": "Amortiguador trasero Jetta",
+  "qty_available": 12.0,
+  "list_price": 890.0
+}
+```
+
+### 7. Ver logs en tiempo real
+
+```bash
+# Últimas líneas
+gcloud run logs read chatbot-odoo --limit 50
+
+# O en tiempo real
+gcloud run logs read chatbot-odoo --follow
+```
+
+### Troubleshooting despliegue
+
+**Error: "Archivo .env no encontrado en build"**
+- gcloud solo copia lo que está en git
+- Asegúrate de que `.env` está gitignored (no queremos secretos en git)
+- Las variables van con `--set-env-vars`, no en `.env`
+
+**Error: "Memory out of bounds"**
+- Cloud Run free = 256 MB
+- Si tu imagen es más grande, usa `--memory 512Mi` (paga)
+
+**El bot no responde**
+- Ver logs: `gcloud run logs read chatbot-odoo --limit 50`
+- Verificar token de Telegram: `TELEGRAM_BOT_TOKEN` correcto
+- Verificar URL en BotFather matches Cloud Run
+
+---
+
+## Despliegue — Google Cloud Run (resumen rápido)
+
+```bash
+# 1. Construir
 gcloud builds submit --tag gcr.io/MI_PROYECTO/chatbot-odoo v4/api/
 
 # 2. Desplegar
@@ -238,14 +417,12 @@ gcloud run deploy chatbot-odoo \
   --platform managed \
   --region us-central1 \
   --allow-unauthenticated \
-  --set-env-vars "$(cat v4/api/.env | grep -v '^#' | tr '\n' ',')"
+  --set-env-vars "BACKEND=sheets,CANAL=telegram,..." 
 
-# 3. Tick de logística — Cloud Scheduler cada minuto
+# 3. Cloud Scheduler (logística)
 gcloud scheduler jobs create http tick-logistica \
   --schedule "* * * * *" \
-  --uri "https://TU-URL/logistica/tick" \
-  --message-body "{}" \
-  --headers "x-api-key=TU_API_TOKEN"
+  --uri "https://TU-URL/logistica/tick"
 ```
 
 ### Alternativa — Render / Fly.io
