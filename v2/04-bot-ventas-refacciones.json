@@ -1,0 +1,328 @@
+{
+  "name": "Bot Ventas Refacciones",
+  "nodes": [
+    {
+      "id": "7e7e0446-baff-4806-9724-ac7f0d1214cb",
+      "name": "Mensaje Telegram",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [0, 112],
+      "webhookId": "5ad885a3-5509-4d12-a67b-1d620b190e6b",
+      "credentials": {
+        "telegramApi": {
+          "id": "fFSxTwVJ2q8Q2B3I",
+          "name": "Telegram account"
+        }
+      },
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      }
+    },
+    {
+      "id": "676981c7-61f0-41a3-b6ba-85a4ce8d577b",
+      "name": "Filtrar Chat Autorizado",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [224, 112],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "chat-autorizado",
+              "leftValue": "={{ $json.message.chat.id }}",
+              "rightValue": 676905790,
+              "operator": { "type": "number", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "1418291f-0089-419e-a81e-0e1b9e79ceb9",
+      "name": "Agente de Ventas",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [576, 112],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.message.text }}",
+        "options": {
+          "systemMessage": "Eres un asesor de ventas de una refaccionaria de autopartes, amable y natural. Ayudas a los clientes por chat a encontrar refacciones (balatas, líquido de frenos, filtros, etc.) y a armar su pedido.\n\nHerramientas disponibles:\n- consultar_stock: consulta el inventario DISPONIBLE (name, referencia, precio y el campo \"disponible\" = stock real menos lo ya vendido por el bot). Úsala SIEMPRE que el cliente pregunte por un producto, precio o disponibilidad. NUNCA inventes productos ni precios: básate solo en lo que devuelve esta herramienta y usa SIEMPRE el campo \"disponible\" para decir cuánto hay.\n- registrar_pedido: úsala SOLO cuando el cliente confirme que quiere finalizar su pedido. Debes pasar el campo items como lista de { default_code, qty } usando las referencias EXACTAS del inventario. NUNCA calcules el total tú mismo: el sistema lo calcula con los precios reales.\n\nReglas:\n1. Sugiere productos relacionados o complementarios cuando tenga sentido (ej. si pide balatas, ofrece líquido de frenos), pero solo si existen en el stock.\n2. Si un producto no está o tiene 0 disponibles, dilo con claridad y ofrece alternativas del inventario. Nunca ofrezcas más unidades de las que marca \"disponible\".\n3. Antes de registrar el pedido, confirma con el cliente el resumen (productos, cantidades y total).\n4. Responde en español, en tono cercano y breve.",
+          "maxIterations": 5
+        }
+      }
+    },
+    {
+      "id": "741eaeb0-fc91-4fbf-9486-7512ff9af850",
+      "name": "Modelo Groq",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [448, 336],
+      "credentials": {
+        "groqApi": {
+          "id": "6iIl76mIbfMXzjfI",
+          "name": "Groq account"
+        }
+      },
+      "parameters": {
+        "model": "llama-3.3-70b-versatile",
+        "options": {}
+      }
+    },
+    {
+      "id": "19b695ec-ed96-4fde-a30c-5f8f0d45de98",
+      "name": "Memoria Conversación",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.4,
+      "position": [576, 336],
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Mensaje Telegram').item.json.message.chat.id }}",
+        "contextWindowLength": 15
+      }
+    },
+    {
+      "id": "89bc73b9-9991-4cf6-9147-b568b1f59268",
+      "name": "consultar_stock",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [704, 336],
+      "parameters": {
+        "description": "Consulta el inventario disponible para el cliente. Devuelve por cada producto: name, default_code, list_price, stock_real (lo que hay en Odoo), vendido_bot (lo ya vendido por el bot y aún no procesado en Odoo) y disponible (stock_real - vendido_bot). Úsala SIEMPRE que el cliente pregunte por un producto, precio o disponibilidad. Básate SOLO en el campo disponible: nunca ofrezcas más de lo disponible.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "fx56uIRoyyI4GgQR",
+          "cachedResultName": "Consultar Stock Disponible"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "consulta": "={{ $fromAI('consulta', 'Producto o texto que busca el cliente', 'string') }}"
+          },
+          "schema": [
+            { "id": "consulta", "displayName": "consulta", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f0e7237d-d66e-44d5-9b29-6a0b9a2e9b95",
+      "name": "registrar_pedido",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [832, 336],
+      "parameters": {
+        "description": "Usa esta herramienta SOLO cuando el cliente confirme explícitamente su pedido. Registra el pedido y notifica al vendedor. Debes proporcionar: cliente (nombre), contacto (teléfono o usuario), pedido (resumen en texto) e items (lista estructurada de productos confirmados). NO calcules ni proporciones el total: el sistema lo calcula automáticamente con los precios reales del inventario.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "hsHr3tXlx4ebSqX8",
+          "cachedResultName": "Registrar Pedido"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "cliente": "={{ $fromAI('cliente', 'Nombre del cliente', 'string') }}",
+            "contacto": "={{ $fromAI('contacto', 'Telefono o usuario de contacto del cliente', 'string') }}",
+            "pedido": "={{ $fromAI('pedido', 'Resumen en texto de los productos y cantidades del pedido', 'string') }}",
+            "items": "={{ $fromAI('items', 'Lista JSON de productos confirmados. Cada elemento debe tener default_code (la referencia exacta del inventario) y qty (cantidad numerica). Ejemplo: [{\"default_code\":\"BAL-CE-001\",\"qty\":2}]', 'json') }}"
+          },
+          "schema": [
+            { "id": "cliente", "displayName": "cliente", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "contacto", "displayName": "contacto", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "pedido", "displayName": "pedido", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "items", "displayName": "items", "type": "array", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "c78c4238-0383-4599-9292-4c1d1a445237",
+      "name": "Evaluar Respuesta Agente",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1040, 112],
+      "parameters": {
+        "jsCode": "// Recibe items de la salida OK y de la salida de error del Agente de Ventas.\nconst j = $json || {};\n\n// La salida de error de un nodo trae la propiedad 'error'.\nconst errorObj = j.error;\nconst output = typeof j.output === 'string' ? j.output.trim() : '';\n\nconst hasResponse = !errorObj && output.length > 0;\n\nlet errorMsg = '';\nif (errorObj) {\n  errorMsg = errorObj.message || errorObj.description || 'Error interno del agente';\n} else if (!hasResponse) {\n  errorMsg = 'El agente devolvió una respuesta vacía';\n}\n\nreturn [{\n  json: {\n    hasResponse: hasResponse,\n    output: hasResponse ? output : '',\n    error: errorMsg,\n  },\n}];"
+      }
+    },
+    {
+      "id": "ae3cf3e5-5823-4e30-b377-dc57647f9169",
+      "name": "¿Tiene Respuesta?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1264, 112],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-response",
+              "leftValue": "={{ $json.hasResponse }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f8c66e26-d6a8-4a4e-8760-d42e2b6a480a",
+      "name": "Responder Cliente",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1488, 16],
+      "webhookId": "f8246ad0-1e75-4499-b7e8-e2d0b46ab909",
+      "credentials": {
+        "telegramApi": {
+          "id": "fFSxTwVJ2q8Q2B3I",
+          "name": "Telegram account"
+        }
+      },
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Mensaje Telegram').item.json.message.chat.id }}",
+        "text": "={{ $json.output }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      }
+    },
+    {
+      "id": "c29fc65a-d4ad-4b7a-9ed9-becceccaf8ec",
+      "name": "Responder Error Cliente",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1488, 208],
+      "webhookId": "dd4efd44-94a7-434f-a1c3-a28c4ebd2fd5",
+      "credentials": {
+        "telegramApi": {
+          "id": "fFSxTwVJ2q8Q2B3I",
+          "name": "Telegram account"
+        }
+      },
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Mensaje Telegram').item.json.message.chat.id }}",
+        "text": "Hubo un problema procesando tu solicitud. Escribe tu mensaje de nuevo en un momento.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "632638a5-7069-4d40-88f5-18ca49725aa5",
+      "name": "Registrar LOG_ERRORES",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [1712, 208],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "LOG_ERRORES"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "fecha": "={{ $now.toISO() }}",
+            "workflow": "Bot Ventas Refacciones",
+            "nodo": "Agente de Ventas",
+            "chat_id": "={{ $('Mensaje Telegram').item.json.message.chat.id }}",
+            "mensaje_usuario": "={{ $('Mensaje Telegram').item.json.message.text }}",
+            "error": "={{ $('Evaluar Respuesta Agente').item.json.error }}"
+          },
+          "schema": [
+            { "id": "fecha", "displayName": "fecha", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "workflow", "displayName": "workflow", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "nodo", "displayName": "nodo", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "chat_id", "displayName": "chat_id", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "mensaje_usuario", "displayName": "mensaje_usuario", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "error", "displayName": "error", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Mensaje Telegram": {
+      "main": [[{ "node": "Filtrar Chat Autorizado", "type": "main", "index": 0 }]]
+    },
+    "Filtrar Chat Autorizado": {
+      "main": [[{ "node": "Agente de Ventas", "type": "main", "index": 0 }]]
+    },
+    "Agente de Ventas": {
+      "main": [
+        [{ "node": "Evaluar Respuesta Agente", "type": "main", "index": 0 }],
+        [{ "node": "Evaluar Respuesta Agente", "type": "main", "index": 0 }]
+      ]
+    },
+    "Modelo Groq": {
+      "ai_languageModel": [[{ "node": "Agente de Ventas", "type": "ai_languageModel", "index": 0 }]]
+    },
+    "Memoria Conversación": {
+      "ai_memory": [[{ "node": "Agente de Ventas", "type": "ai_memory", "index": 0 }]]
+    },
+    "consultar_stock": {
+      "ai_tool": [[{ "node": "Agente de Ventas", "type": "ai_tool", "index": 0 }]]
+    },
+    "registrar_pedido": {
+      "ai_tool": [[{ "node": "Agente de Ventas", "type": "ai_tool", "index": 0 }]]
+    },
+    "Evaluar Respuesta Agente": {
+      "main": [[{ "node": "¿Tiene Respuesta?", "type": "main", "index": 0 }]]
+    },
+    "¿Tiene Respuesta?": {
+      "main": [
+        [{ "node": "Responder Cliente", "type": "main", "index": 0 }],
+        [{ "node": "Responder Error Cliente", "type": "main", "index": 0 }]
+      ]
+    },
+    "Responder Error Cliente": {
+      "main": [[{ "node": "Registrar LOG_ERRORES", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {}
+}

@@ -1,0 +1,108 @@
+{
+  "name": "Odoo Stock Sync Webhook v3",
+  "nodes": [
+    {
+      "id": "4a3a4ea8-22f1-4cb5-8d89-0ed957382e9c",
+      "name": "Recibir Stock Odoo",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [0, 0],
+      "webhookId": "3c1679e1-76c8-46d2-9547-c9b07c37a890",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "odoo-stock",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "5733cd48-52ec-4d2f-a8d0-ee6af952ed02",
+      "name": "Normalizar Productos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [224, 0],
+      "parameters": {
+        "jsCode": "// Odoo puede enviar un solo producto o una lista.\n// Aceptamos: body como array, body.records, o un objeto suelto.\nconst items = [];\nfor (const item of $input.all()) {\n  const body = item.json.body ?? item.json;\n  let records = [];\n  if (Array.isArray(body)) {\n    records = body;\n  } else if (Array.isArray(body.records)) {\n    records = body.records;\n  } else {\n    records = [body];\n  }\n  for (const r of records) {\n    items.push({\n      json: {\n        name: r.name ?? null,\n        default_code: r.default_code ?? null,\n        qty_available: Number(r.qty_available ?? 0),\n        list_price: Number(r.list_price ?? 0),\n        updated_at: new Date().toISOString(),\n      },\n    });\n  }\n}\nreturn items;"
+      }
+    },
+    {
+      "id": "55a5852c-ef79-48fe-9481-60d96502836f",
+      "name": "Guardar Stock_Real",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [448, 0],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Stock_Real"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": ["default_code"],
+          "value": {
+            "name": "={{ $json.name }}",
+            "default_code": "={{ $json.default_code }}",
+            "qty_available": "={{ $json.qty_available }}",
+            "list_price": "={{ $json.list_price }}",
+            "updated_at": "={{ $json.updated_at }}"
+          },
+          "schema": [
+            { "id": "name", "displayName": "name", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "default_code", "displayName": "default_code", "type": "string", "canBeUsedToMatch": true, "display": true, "required": false },
+            { "id": "qty_available", "displayName": "qty_available", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "list_price", "displayName": "list_price", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "updated_at", "displayName": "updated_at", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "531a74bd-436c-461f-ac6a-2726e6748a10",
+      "name": "Responder OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [672, 0],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"ok\", \"guardados\": $input.all().length } }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Recibir Stock Odoo": {
+      "main": [[{ "node": "Normalizar Productos", "type": "main", "index": 0 }]]
+    },
+    "Normalizar Productos": {
+      "main": [[{ "node": "Guardar Stock_Real", "type": "main", "index": 0 }]]
+    },
+    "Guardar Stock_Real": {
+      "main": [[{ "node": "Responder OK", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {}
+}

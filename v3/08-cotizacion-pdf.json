@@ -1,0 +1,162 @@
+{
+  "name": "Cotizacion PDF v3",
+  "nodes": [
+    {
+      "id": "124702e5-c11d-4915-9d6f-92612de37aaa",
+      "name": "Datos Cotizacion",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            { "name": "telefono" },
+            { "name": "canal" },
+            { "name": "destino" },
+            { "name": "cliente" },
+            { "name": "items", "type": "array" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f9c3c223-353f-4898-bfcb-493fb33cb990",
+      "name": "Leer Stock_Real",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [224, 0],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Stock_Real"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "51467d1e-51a6-4bda-8f14-e481d879d26b",
+      "name": "Leer Carritos",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [448, 0],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Carritos"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1e733b8b-f6b6-48f8-b50e-75de2f74bee9",
+      "name": "Generar PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [672, 0],
+      "executeOnce": true,
+      "parameters": {
+        "jsCode": "// Cotizacion formal en PDF generada 100% dentro de n8n.\n// Sin Odoo, sin servicios externos, sin credenciales extra: se escribe un PDF 1.4\n// a mano (Helvetica + WinAnsiEncoding) y se devuelve como binario.\nconst inp = $('Datos Cotizacion').first().json;\nconst telefono = String(inp.telefono || '').trim();\nconst canal = String(inp.canal || 'telegram').trim().toLowerCase();\nconst destino = String(inp.destino || '').trim();\nconst clienteNombre = String(inp.cliente || '').trim() || 'Cliente';\n\nif (!destino) {\n  throw new Error('Falta destino: no hay a donde enviar la cotizacion.');\n}\n\nlet items = inp.items;\nif (typeof items === 'string' && items.trim()) {\n  try { items = JSON.parse(items); } catch (e) { items = null; }\n}\n\nconst stockByCode = {};\nfor (const r of $('Leer Stock_Real').all()) {\n  const j = r.json || {};\n  if (j.default_code) stockByCode[j.default_code] = j;\n}\n\n// Si no llegan items explicitos, se cotiza el carrito guardado de ESTE telefono.\nconst lineas = [];\nif (Array.isArray(items) && items.length > 0) {\n  for (const it of items) {\n    const code = String(it.default_code || '').trim();\n    const prod = stockByCode[code];\n    if (!prod) throw new Error('Producto no encontrado en Stock_Real: ' + code);\n    const qty = Number(it.qty) || 0;\n    if (qty <= 0) continue;\n    lineas.push({ default_code: code, name: prod.name, qty: qty, precio_unitario: Number(prod.list_price) || 0 });\n  }\n} else {\n  if (!telefono) throw new Error('Sin telefono y sin items no hay nada que cotizar.');\n  for (const r of $('Leer Carritos').all()) {\n    const j = r.json || {};\n    if (!j.default_code) continue;\n    if (String(j.telefono || '').trim() !== telefono) continue;\n    const q = Number(j.qty) || 0;\n    if (q <= 0) continue;\n    lineas.push({ default_code: j.default_code, name: j.name, qty: q, precio_unitario: Number(j.precio_unitario) || 0 });\n  }\n}\n\nif (lineas.length === 0) {\n  throw new Error('No hay lineas para cotizar: el carrito de este cliente esta vacio.');\n}\n\nlet total = 0;\nfor (const l of lineas) {\n  l.subtotal = Number((l.qty * l.precio_unitario).toFixed(2));\n  total += l.subtotal;\n}\ntotal = Number(total.toFixed(2));\n\nconst numero = 'COT-' + $execution.id;\nconst fecha = new Date().toISOString().slice(0, 10);\n\n// ---------- escritura del PDF ----------\nconst W = 595, H = 842; // A4 en puntos\n\n// WinAnsi cubre el espanol completo; lo que no entre en latin1 se sustituye.\nfunction esc(s) {\n  return String(s).replace(/[^\\x00-\\xFF]/g, '?').replace(/([\\\\()])/g, '\\\\$1');\n}\nconst ops = [];\nfunction text(x, y, size, font, s) {\n  ops.push('BT /' + font + ' ' + size + ' Tf ' + x + ' ' + y + ' Td (' + esc(s) + ') Tj ET');\n}\nfunction rule(y) {\n  ops.push('0.6 w 50 ' + y + ' m ' + (W - 50) + ' ' + y + ' l S');\n}\n\nlet y = H - 60;\ntext(50, y, 20, 'F2', 'COTIZACION ' + numero); y -= 28;\ntext(50, y, 10, 'F1', 'Refaccionaria de Autopartes'); y -= 14;\ntext(50, y, 10, 'F1', 'Fecha: ' + fecha); y -= 14;\ntext(50, y, 10, 'F1', 'Cliente: ' + clienteNombre); y -= 14;\ntext(50, y, 10, 'F1', 'Contacto: ' + (telefono || '-')); y -= 22;\n\nrule(y); y -= 16;\ntext(50, y, 10, 'F2', 'Ref');\ntext(140, y, 10, 'F2', 'Producto');\ntext(370, y, 10, 'F2', 'Cant');\ntext(420, y, 10, 'F2', 'P.Unit');\ntext(490, y, 10, 'F2', 'Subtotal');\ny -= 6; rule(y); y -= 16;\n\nfor (const l of lineas) {\n  if (y < 110) break; // una pagina\n  text(50, y, 9, 'F1', String(l.default_code));\n  text(140, y, 9, 'F1', String(l.name || '').slice(0, 34));\n  text(370, y, 9, 'F1', String(l.qty));\n  text(420, y, 9, 'F1', String(l.precio_unitario));\n  text(490, y, 9, 'F1', String(l.subtotal));\n  y -= 16;\n}\n\ny -= 6; rule(y); y -= 20;\ntext(390, y, 12, 'F2', 'TOTAL: ' + total); y -= 30;\ntext(50, y, 8, 'F1', 'Cotizacion valida 8 dias. Precios sujetos a disponibilidad de inventario.');\n\nconst contentBuf = Buffer.from(ops.join('\\n'), 'latin1');\n\nconst objs = {\n  1: '<< /Type /Catalog /Pages 2 0 R >>',\n  2: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',\n  3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + W + ' ' + H + '] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>',\n  5: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',\n  6: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',\n};\n\nconst chunks = [];\nlet offset = 0;\nconst offsets = {};\nfunction push(buf) { chunks.push(buf); offset += buf.length; }\n\npush(Buffer.from('%PDF-1.4\\n', 'latin1'));\nfor (let i = 1; i <= 6; i++) {\n  offsets[i] = offset;\n  if (i === 4) {\n    push(Buffer.from('4 0 obj\\n<< /Length ' + contentBuf.length + ' >>\\nstream\\n', 'latin1'));\n    push(contentBuf);\n    push(Buffer.from('\\nendstream\\nendobj\\n', 'latin1'));\n  } else {\n    push(Buffer.from(i + ' 0 obj\\n' + objs[i] + '\\nendobj\\n', 'latin1'));\n  }\n}\n\nconst xrefStart = offset;\nlet xref = 'xref\\n0 7\\n0000000000 65535 f \\n';\nfor (let i = 1; i <= 6; i++) {\n  xref += String(offsets[i]).padStart(10, '0') + ' 00000 n \\n';\n}\npush(Buffer.from(xref, 'latin1'));\npush(Buffer.from('trailer\\n<< /Size 7 /Root 1 0 R >>\\nstartxref\\n' + xrefStart + '\\n%%EOF\\n', 'latin1'));\n\nconst pdf = Buffer.concat(chunks);\n\nconst desglose = lineas.map(function (l) {\n  return l.qty + ' x ' + l.name + ' (' + l.default_code + ') = ' + l.subtotal;\n}).join('\\n');\n\n// El PDF viaja como base64 hacia Enviar Mensaje, que es quien decide el canal.\nreturn [{ json: {\n  numero: numero,\n  fecha: fecha,\n  cliente: clienteNombre,\n  telefono: telefono,\n  canal: canal,\n  destino: destino,\n  items: lineas.length,\n  lineas: lineas,\n  total: total,\n  desglose_texto: desglose,\n  archivo_b64: pdf.toString('base64'),\n  archivo_nombre: numero + '.pdf',\n} }];"
+      }
+    },
+    {
+      "id": "a056431b-737f-4f41-8b5b-c3aeaa8f950c",
+      "name": "Enviar PDF al Cliente",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [896, 0],
+      "parameters": {
+        "mode": "once",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_enviar_mensaje_v3",
+          "cachedResultName": "Enviar Mensaje v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "canal": "={{ $json.canal }}",
+            "destino": "={{ $json.destino }}",
+            "tipo": "documento",
+            "texto": "=Cotización {{ $json.numero }} — Total: {{ $json.total }}",
+            "archivo_b64": "={{ $json.archivo_b64 }}",
+            "archivo_nombre": "={{ $json.archivo_nombre }}"
+          },
+          "schema": [
+            { "id": "canal", "displayName": "canal", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "destino", "displayName": "destino", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "tipo", "displayName": "tipo", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "texto", "displayName": "texto", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "archivo_b64", "displayName": "archivo_b64", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "archivo_nombre", "displayName": "archivo_nombre", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": { "waitForSubWorkflow": true }
+      }
+    },
+    {
+      "id": "fb25c2d3-3f1f-4911-96ee-a1e41a47d888",
+      "name": "Confirmar Envio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 0],
+      "executeOnce": true,
+      "parameters": {
+        "jsCode": "// El PDF ya viajo al chat del cliente. A la IA solo le devolvemos texto:\n// una tool de IA no puede transportar binarios de vuelta al agente.\nconst c = $('Generar PDF').first().json;\nreturn [{ json: {\n  ok: true,\n  numero: c.numero,\n  total: c.total,\n  items: c.items,\n  mensaje: 'Cotizacion ' + c.numero + ' enviada al cliente como PDF. Total ' + c.total +\n    '. Detalle:\\n' + c.desglose_texto +\n    '\\nNo vuelvas a enviarla salvo que el cliente lo pida.',\n} }];"
+      }
+    }
+  ],
+  "connections": {
+    "Datos Cotizacion": {
+      "main": [[{ "node": "Leer Stock_Real", "type": "main", "index": 0 }]]
+    },
+    "Leer Stock_Real": {
+      "main": [[{ "node": "Leer Carritos", "type": "main", "index": 0 }]]
+    },
+    "Leer Carritos": {
+      "main": [[{ "node": "Generar PDF", "type": "main", "index": 0 }]]
+    },
+    "Generar PDF": {
+      "main": [[{ "node": "Enviar PDF al Cliente", "type": "main", "index": 0 }]]
+    },
+    "Enviar PDF al Cliente": {
+      "main": [[{ "node": "Confirmar Envio", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "meta": {},
+  "pinData": {}
+}

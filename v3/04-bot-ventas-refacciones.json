@@ -1,0 +1,720 @@
+{
+  "name": "Bot Ventas Refacciones v3",
+  "nodes": [
+    {
+      "id": "4a73a96a-caf7-4a71-869a-d9d79ca591bb",
+      "name": "Mensaje Telegram",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [0, 32],
+      "webhookId": "7c9e1b24-5a3f-4d68-9b21-0a1c2d3e4f01",
+      "credentials": {
+        "telegramApi": {
+          "id": "fFSxTwVJ2q8Q2B3I",
+          "name": "Telegram account"
+        }
+      },
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      }
+    },
+    {
+      "id": "3e5d7a10-9c41-4b82-a5d6-c00000000001",
+      "name": "Mensaje WhatsApp",
+      "type": "n8n-nodes-base.whatsAppTrigger",
+      "typeVersion": 1,
+      "position": [0, 208],
+      "disabled": true,
+      "webhookId": "3e5d7a10-9c41-4b82-a5d6-c00000000002",
+      "parameters": {
+        "updates": ["messages"],
+        "options": {
+          "messageStatusUpdates": []
+        }
+      }
+    },
+    {
+      "id": "3e5d7a10-9c41-4b82-a5d6-c00000000003",
+      "name": "Normalizar Entrada",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [224, 112],
+      "executeOnce": true,
+      "parameters": {
+        "jsCode": "// PUNTO UNICO DE ENTRADA: normaliza Telegram y WhatsApp a la MISMA forma.\n// El canal se deduce de la forma del payload, asi que no hay ningun interruptor\n// que tocar: activas el trigger que quieras (o los dos) y cada cliente recibe\n// la respuesta por el mismo canal desde el que escribio.\nconst j = $json || {};\nlet canal = '';\nlet destino = '';\nlet telefono = '';\nlet texto = '';\nlet nombre = '';\n\nif (j.message && j.message.chat) {\n  // ---------- Telegram ----------\n  canal = 'telegram';\n  const m = j.message;\n  destino = String(m.chat.id || '').trim();\n  const from = m.from || {};\n  nombre = [from.first_name, from.last_name].filter(Boolean).join(' ').trim() || String(from.username || '');\n  // Telegram esconde el telefono: solo llega si el cliente pulsa \"compartir contacto\".\n  if (m.contact && m.contact.phone_number) {\n    telefono = String(m.contact.phone_number).trim();\n  }\n  texto = typeof m.text === 'string' ? m.text : '';\n  if (!texto && telefono) texto = 'Acabo de compartir mi numero de telefono.';\n} else {\n  // ---------- WhatsApp Business Cloud ----------\n  canal = 'whatsapp';\n  const msgs = Array.isArray(j.messages) ? j.messages : [];\n  const m = msgs[0] || {};\n  const contacts = Array.isArray(j.contacts) ? j.contacts : [];\n  const c = contacts[0] || {};\n  // Aqui el remitente ES el telefono: identidad directa, sin pedirle nada al cliente.\n  destino = String(m.from || c.wa_id || '').trim();\n  telefono = destino;\n  nombre = c.profile && c.profile.name ? String(c.profile.name) : '';\n  if (m.text && typeof m.text.body === 'string') texto = m.text.body;\n  else if (typeof m.body === 'string') texto = m.body;\n}\n\nif (!destino) {\n  throw new Error('No se pudo determinar el remitente del mensaje (canal ' + canal + ').');\n}\n\n// Formato internacional para que el telefono sea la MISMA clave en Sheets\n// venga del canal que venga.\nif (telefono && telefono.charAt(0) !== '+') telefono = '+' + telefono;\n\nreturn [{ json: {\n  canal: canal,\n  destino: destino,\n  telefono: telefono,\n  nombre: nombre,\n  texto: texto,\n} }];"
+      }
+    },
+    {
+      "id": "7ae561a0-08a1-4bc2-af4e-8e03c9982d8a",
+      "name": "Leer Clientes",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [448, 112],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Clientes"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9a4677ce-4a04-4e79-a099-ff080f6b4395",
+      "name": "Resolver Cliente",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [672, 112],
+      "executeOnce": true,
+      "parameters": {
+        "jsCode": "// IDENTIDAD DEL CLIENTE, independiente del canal.\n// v2 filtraba un unico chat_id de demo. v3 atiende a cualquiera y ancla la\n// identidad al TELEFONO real, que es lo que permite varios clientes a la vez\n// sin mezclar carritos ni historiales, y lo que hace que el salto a WhatsApp\n// no toque los datos: alli el telefono ya viene en el propio mensaje.\nconst e = $('Normalizar Entrada').first().json;\nconst canal = String(e.canal || 'telegram');\nconst destino = String(e.destino || '').trim();\nconst ahora = new Date().toISOString();\n\n// Fila ya guardada para este remitente, si existe\nlet guardado = null;\nif (destino) {\n  for (const r of $('Leer Clientes').all()) {\n    const j = r.json || {};\n    if (String(j.chat_id || '').trim() === destino) { guardado = j; break; }\n  }\n}\n\nlet telefono = guardado ? String(guardado.telefono || '').trim() : '';\nlet nombre = guardado && guardado.nombre ? String(guardado.nombre) : String(e.nombre || '');\nconst creadoEn = guardado && guardado.creado_en ? String(guardado.creado_en) : ahora;\n\n// Telefono entrante: en WhatsApp siempre viene; en Telegram solo al compartir contacto.\nlet registrar = false;\nconst entrante = String(e.telefono || '').trim();\nif (entrante && entrante !== telefono) {\n  telefono = entrante;\n  registrar = true;\n}\nif (!guardado && telefono) registrar = true;\nif (!nombre) nombre = String(e.nombre || '');\n\nreturn [{ json: {\n  canal: canal,\n  destino: destino,\n  chat_id: destino,\n  telefono: telefono,\n  identidad: telefono || (canal + ':' + destino),\n  nombre: nombre,\n  registrar: registrar,\n  creado_en: creadoEn,\n  ultimo_contacto: ahora,\n  texto: String(e.texto || ''),\n} }];"
+      }
+    },
+    {
+      "id": "a079bef5-346b-4655-af46-ada094d7e490",
+      "name": "¿Registrar Contacto?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [896, 112],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "registrar-contacto",
+              "leftValue": "={{ $json.registrar }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": { "looseTypeValidation": true }
+      }
+    },
+    {
+      "id": "1554e4be-bc5a-46a1-8c93-1aca2f5669f5",
+      "name": "Guardar Cliente",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [1120, 16],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Clientes"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": ["chat_id"],
+          "value": {
+            "telefono": "={{ $json.telefono }}",
+            "chat_id": "={{ $json.chat_id }}",
+            "canal": "={{ $json.canal }}",
+            "nombre": "={{ $json.nombre }}",
+            "creado_en": "={{ $json.creado_en }}",
+            "ultimo_contacto": "={{ $json.ultimo_contacto }}"
+          },
+          "schema": [
+            { "id": "telefono", "displayName": "telefono", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "chat_id", "displayName": "chat_id", "type": "string", "canBeUsedToMatch": true, "display": true, "required": false },
+            { "id": "canal", "displayName": "canal", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "nombre", "displayName": "nombre", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "creado_en", "displayName": "creado_en", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "ultimo_contacto", "displayName": "ultimo_contacto", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cbf3a215-036b-4272-b464-a5abcaca1e69",
+      "name": "Leer Carritos",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [1344, 112],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Carritos"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "60f7908f-71bd-416f-a467-307c9df0e76a",
+      "name": "Cargar Contexto Cliente",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1568, 112],
+      "executeOnce": true,
+      "parameters": {
+        "jsCode": "// Inyecta el carrito guardado ANTES de que hable el agente.\n// Asi el bot retoma el pedido aunque el cliente vuelva horas despues,\n// sin depender de que el LLM decida llamar una herramienta.\nconst c = $('Resolver Cliente').first().json;\nconst telefono = String(c.telefono || '').trim();\n\nlet contexto = '';\nif (telefono) {\n  contexto += '[DATOS DEL CLIENTE] telefono: ' + telefono +\n    (c.nombre ? ' | nombre: ' + c.nombre : '') + '\\n';\n} else {\n  contexto += '[DATOS DEL CLIENTE] Aun NO tenemos su telefono. ' +\n    'Puede consultar precios y stock, pero para guardar carrito, cotizar, ' +\n    'pedir o consultar envios hay que pedirselo con el token [PEDIR_TELEFONO].\\n';\n}\n\nif (telefono) {\n  const lineas = [];\n  let ultima = '';\n  for (const r of $('Leer Carritos').all()) {\n    const j = r.json || {};\n    if (!j.default_code) continue;\n    if (String(j.telefono || '').trim() !== telefono) continue;\n    const q = Number(j.qty) || 0;\n    if (q <= 0) continue;\n    lineas.push({\n      default_code: j.default_code,\n      name: j.name,\n      qty: q,\n      precio_unitario: Number(j.precio_unitario) || 0,\n    });\n    const act = String(j.actualizado_en || '');\n    if (act > ultima) ultima = act;\n  }\n\n  if (lineas.length > 0) {\n    let total = 0;\n    const detalle = lineas.map(function (l) {\n      const sub = Number((l.qty * l.precio_unitario).toFixed(2));\n      total += sub;\n      return '  - ' + l.qty + ' x ' + l.name + ' (' + l.default_code + ') = ' + sub;\n    }).join('\\n');\n    total = Number(total.toFixed(2));\n\n    let anti = '';\n    if (ultima) {\n      const horas = Math.floor((Date.now() - new Date(ultima).getTime()) / 3600000);\n      if (horas >= 24) anti = ' (guardado hace ' + Math.floor(horas / 24) + ' dia(s))';\n      else if (horas >= 1) anti = ' (guardado hace ' + horas + ' h)';\n    }\n\n    contexto += '[CARRITO PENDIENTE]' + anti + '\\n' + detalle + '\\n  Total: ' + total + '\\n' +\n      'Retomalo de forma natural al saludar, sin repetirlo entero si el cliente ya esta en otra cosa.\\n';\n  } else {\n    contexto += '[CARRITO PENDIENTE] vacio.\\n';\n  }\n}\n\nreturn [{ json: {\n  canal: c.canal,\n  destino: c.destino,\n  chat_id: c.chat_id,\n  telefono: telefono,\n  identidad: c.identidad,\n  nombre: c.nombre,\n  texto: c.texto,\n  contexto: contexto,\n} }];"
+      }
+    },
+    {
+      "id": "31954cde-f3fe-4e40-a456-b912b624961d",
+      "name": "Agente de Ventas",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [1792, 112],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.texto }}",
+        "options": {
+          "systemMessage": "=Eres un asesor de ventas de una refaccionaria de autopartes, amable y natural. Atiendes a MUCHOS clientes distintos por chat al mismo tiempo.\n\nHerramientas:\n- consultar_stock: inventario disponible (name, referencia, precio y el campo \"disponible\"). Usala SIEMPRE que pregunten por un producto, precio o disponibilidad. NUNCA inventes productos ni precios y nunca ofrezcas mas unidades de las que marca \"disponible\".\n- carrito: guarda el pedido en curso del cliente. accion \"ver\" para revisarlo, \"agregar\" (qty es la cantidad TOTAL deseada, no un incremento), \"quitar\" o \"vaciar\". Usala en cuanto el cliente diga que quiere algo, para que no pierda su seleccion si vuelve mas tarde.\n- recomendaciones: sugerencias basadas en el historial REAL de compras de este cliente. Usala al saludar a un cliente conocido o cuando pida consejo.\n- cotizacion_pdf: envia una cotizacion formal en PDF con el contenido del carrito. Usala si el cliente pide cotizacion, presupuesto o algo por escrito.\n- registrar_pedido: SOLO cuando el cliente confirme explicitamente. Cierra el carrito y avisa al vendedor. NUNCA calcules el total tu mismo.\n- consultar_envio: estado y numero de guia de los envios de este cliente.\n\nIdentidad del cliente:\n- Consultar precios y stock NO requiere telefono.\n- Guardar carrito, cotizar, registrar pedido y consultar envios SI requieren telefono.\n- Si necesitas el telefono y en [DATOS DEL CLIENTE] no aparece, responde empezando exactamente con el token [PEDIR_TELEFONO] seguido de una frase corta pidiendolo. El sistema mostrara el boton para compartirlo; no pidas que lo escriban a mano.\n- El sistema te inyecta el telefono: nunca lo preguntes por escrito ni uses el de otro cliente.\n\nReglas:\n1. Si hay [CARRITO PENDIENTE], retomalo de forma natural al saludar.\n2. Sugiere productos complementarios solo si existen en el stock.\n3. Si un producto no esta o tiene 0 disponibles, dilo con claridad y ofrece alternativas reales del inventario.\n4. Antes de registrar el pedido, confirma con el cliente el resumen: productos, cantidades y total.\n5. Si registrar_pedido falla por falta de stock, explica exactamente que falto y ofrece ajustar cantidades.\n6. Responde en espanol, en tono cercano y breve.\n\n{{ $json.contexto }}",
+          "maxIterations": 8
+        }
+      }
+    },
+    {
+      "id": "5c2dd5ac-dfce-47d2-a24d-9c5c628176ca",
+      "name": "Modelo Groq",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [1568, 416],
+      "credentials": {
+        "groqApi": {
+          "id": "6iIl76mIbfMXzjfI",
+          "name": "Groq account"
+        }
+      },
+      "parameters": {
+        "model": "llama-3.3-70b-versatile",
+        "options": {}
+      }
+    },
+    {
+      "id": "0d058289-2841-4f63-bf5d-c70abd774302",
+      "name": "Memoria Conversación",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.4,
+      "position": [1696, 416],
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Resolver Cliente').first().json.identidad }}",
+        "contextWindowLength": 15
+      }
+    },
+    {
+      "id": "a7bdc949-75cb-4c54-a49f-d6cdb6b28412",
+      "name": "consultar_stock",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [1824, 416],
+      "parameters": {
+        "description": "Consulta el inventario disponible. Devuelve por cada producto: name, default_code, list_price, stock_real, vendido_bot y disponible. Usala SIEMPRE que el cliente pregunte por un producto, precio o disponibilidad. Basate SOLO en el campo disponible.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_consultar_stock_v3",
+          "cachedResultName": "Consultar Stock Disponible v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "consulta": "={{ $fromAI('consulta', 'Producto o texto que busca el cliente', 'string') }}"
+          },
+          "schema": [
+            { "id": "consulta", "displayName": "consulta", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "c715e3d5-aedd-4723-883f-572dda98b36d",
+      "name": "carrito",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [1952, 416],
+      "parameters": {
+        "description": "Gestiona el carrito persistente del cliente actual. accion: 'ver' (consultar), 'agregar' (default_code y qty obligatorios; qty es la cantidad TOTAL deseada, no un incremento), 'quitar' (default_code obligatorio) o 'vaciar'. Usala en cuanto el cliente diga que quiere un producto, para que su seleccion sobreviva si vuelve horas despues. No necesitas indicar el telefono: el sistema lo inyecta.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_carrito_v3",
+          "cachedResultName": "Carrito v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "telefono": "={{ $('Resolver Cliente').first().json.telefono }}",
+            "accion": "={{ $fromAI('accion', 'Accion sobre el carrito: ver, agregar, quitar o vaciar', 'string') }}",
+            "default_code": "={{ $fromAI('default_code', 'Referencia exacta del inventario. Vacio si la accion es ver o vaciar.', 'string') }}",
+            "qty": "={{ $fromAI('qty', 'Cantidad TOTAL deseada del producto. 0 si no aplica.', 'number') }}"
+          },
+          "schema": [
+            { "id": "telefono", "displayName": "telefono", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "accion", "displayName": "accion", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "default_code", "displayName": "default_code", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "qty", "displayName": "qty", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f511ebe5-184b-4d6e-8bdf-dddb702c4d65",
+      "name": "recomendaciones",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [2080, 416],
+      "parameters": {
+        "description": "Devuelve recomendaciones para el cliente actual basadas en su historial REAL de compras: lo que ya compro antes y lo que otros clientes compran junto a eso. Solo devuelve productos con stock disponible. Usala al saludar a un cliente conocido o cuando pida consejo. No necesitas indicar el telefono: el sistema lo inyecta.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_recomendaciones_v3",
+          "cachedResultName": "Recomendaciones v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "telefono": "={{ $('Resolver Cliente').first().json.telefono }}"
+          },
+          "schema": [
+            { "id": "telefono", "displayName": "telefono", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "aa8369db-77c1-4d83-a196-fdd8b27fa218",
+      "name": "cotizacion_pdf",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [2208, 416],
+      "parameters": {
+        "description": "Genera y envia al cliente una cotizacion formal en PDF con el contenido actual de su carrito. Usala cuando el cliente pida cotizacion, presupuesto o algo por escrito. El carrito debe tener productos. No necesitas indicar telefono ni canal: el sistema los inyecta.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_cotizacion_pdf_v3",
+          "cachedResultName": "Cotizacion PDF v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "telefono": "={{ $('Resolver Cliente').first().json.telefono }}",
+            "canal": "={{ $('Resolver Cliente').first().json.canal }}",
+            "destino": "={{ $('Resolver Cliente').first().json.destino }}",
+            "cliente": "={{ $fromAI('cliente', 'Nombre del cliente para encabezar la cotizacion', 'string') }}"
+          },
+          "schema": [
+            { "id": "telefono", "displayName": "telefono", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "canal", "displayName": "canal", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "destino", "displayName": "destino", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "cliente", "displayName": "cliente", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "b0ebb58f-119c-4f3e-ad4a-c6351eede59e",
+      "name": "registrar_pedido",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [2336, 416],
+      "parameters": {
+        "description": "Usala SOLO cuando el cliente confirme explicitamente su pedido. Revalida el stock, registra el pedido, vacia el carrito y avisa al vendedor. Si dejas items vacio se cierra el carrito guardado del cliente. NO calcules el total: el sistema lo calcula con precios reales y puede rechazar el pedido por falta de stock. No necesitas indicar el telefono: el sistema lo inyecta.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_registrar_pedido_v3",
+          "cachedResultName": "Registrar Pedido v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "telefono": "={{ $('Resolver Cliente').first().json.telefono }}",
+            "cliente": "={{ $fromAI('cliente', 'Nombre del cliente', 'string') }}",
+            "contacto": "={{ $fromAI('contacto', 'Telefono o usuario de contacto del cliente', 'string') }}",
+            "pedido": "={{ $fromAI('pedido', 'Resumen en texto de los productos y cantidades del pedido', 'string') }}",
+            "items": "={{ $fromAI('items', 'Lista JSON de productos confirmados, cada uno con default_code (referencia exacta) y qty (numero). Dejala vacia para cerrar el carrito guardado.', 'json') }}"
+          },
+          "schema": [
+            { "id": "telefono", "displayName": "telefono", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "cliente", "displayName": "cliente", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "contacto", "displayName": "contacto", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "pedido", "displayName": "pedido", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "items", "displayName": "items", "type": "array", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7c9e1b24-5a3f-4d68-9b21-0a1c2d3e4f02",
+      "name": "consultar_envio",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [2464, 416],
+      "parameters": {
+        "description": "Consulta el estado y el numero de guia de los envios del cliente actual. Puedes pasar pedido_id para filtrar uno concreto, o dejarlo vacio para ver todos los suyos. No necesitas indicar el telefono: el sistema lo inyecta y garantiza que solo vea sus propios envios.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_consultar_envio_v3",
+          "cachedResultName": "Consultar Envio v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "telefono": "={{ $('Resolver Cliente').first().json.telefono }}",
+            "pedido_id": "={{ $fromAI('pedido_id', 'Numero de pedido a consultar. Vacio para ver todos.', 'string') }}"
+          },
+          "schema": [
+            { "id": "telefono", "displayName": "telefono", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "pedido_id", "displayName": "pedido_id", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7c9e1b24-5a3f-4d68-9b21-0a1c2d3e4f03",
+      "name": "Evaluar Respuesta Agente",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2080, 112],
+      "parameters": {
+        "jsCode": "// Recibe items de la salida OK y de la salida de error del Agente de Ventas.\nconst j = $json || {};\n\n// La salida de error de un nodo trae la propiedad 'error'.\nconst errorObj = j.error;\nlet output = typeof j.output === 'string' ? j.output.trim() : '';\n\nconst hasResponse = !errorObj && output.length > 0;\n\nlet errorMsg = '';\nif (errorObj) {\n  errorMsg = errorObj.message || errorObj.description || 'Error interno del agente';\n} else if (!hasResponse) {\n  errorMsg = 'El agente devolvió una respuesta vacía';\n}\n\n// El agente pide el telefono con un token; el teclado de contacto lo monta\n// Enviar Mensaje, porque es un detalle del canal y no del modelo.\n// En WhatsApp esto no llega a pasar: alli el telefono viene en el mensaje.\nconst TOKEN = '[PEDIR_TELEFONO]';\nconst pideTelefono = hasResponse && output.indexOf(TOKEN) !== -1;\nif (pideTelefono) {\n  output = output.split(TOKEN).join('').trim();\n  if (!output) {\n    output = 'Para guardar tu pedido necesito tu numero de telefono.';\n  }\n}\n\nreturn [{\n  json: {\n    hasResponse: hasResponse,\n    pideTelefono: pideTelefono,\n    output: hasResponse ? output : '',\n    error: errorMsg,\n  },\n}];"
+      }
+    },
+    {
+      "id": "7c9e1b24-5a3f-4d68-9b21-0a1c2d3e4f04",
+      "name": "¿Tiene Respuesta?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2304, 112],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-response",
+              "leftValue": "={{ $json.hasResponse }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7c9e1b24-5a3f-4d68-9b21-0a1c2d3e4f05",
+      "name": "¿Pide Telefono?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2528, 16],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "pide-telefono",
+              "leftValue": "={{ $json.pideTelefono }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7c9e1b24-5a3f-4d68-9b21-0a1c2d3e4f06",
+      "name": "Pedir Contacto",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [2752, -80],
+      "parameters": {
+        "mode": "once",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_enviar_mensaje_v3",
+          "cachedResultName": "Enviar Mensaje v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "canal": "={{ $('Resolver Cliente').first().json.canal }}",
+            "destino": "={{ $('Resolver Cliente').first().json.destino }}",
+            "tipo": "pedir_contacto",
+            "texto": "={{ $json.output }}"
+          },
+          "schema": [
+            { "id": "canal", "displayName": "canal", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "destino", "displayName": "destino", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "tipo", "displayName": "tipo", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "texto", "displayName": "texto", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": { "waitForSubWorkflow": true }
+      }
+    },
+    {
+      "id": "7c9e1b24-5a3f-4d68-9b21-0a1c2d3e4f08",
+      "name": "Responder Cliente",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [2752, 80],
+      "parameters": {
+        "mode": "once",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_enviar_mensaje_v3",
+          "cachedResultName": "Enviar Mensaje v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "canal": "={{ $('Resolver Cliente').first().json.canal }}",
+            "destino": "={{ $('Resolver Cliente').first().json.destino }}",
+            "tipo": "texto",
+            "texto": "={{ $json.output }}"
+          },
+          "schema": [
+            { "id": "canal", "displayName": "canal", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "destino", "displayName": "destino", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "tipo", "displayName": "tipo", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "texto", "displayName": "texto", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": { "waitForSubWorkflow": true }
+      }
+    },
+    {
+      "id": "7c9e1b24-5a3f-4d68-9b21-0a1c2d3e4f0a",
+      "name": "Responder Error Cliente",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [2528, 240],
+      "parameters": {
+        "mode": "once",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR_ID_enviar_mensaje_v3",
+          "cachedResultName": "Enviar Mensaje v3"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "canal": "={{ $('Resolver Cliente').first().json.canal }}",
+            "destino": "={{ $('Resolver Cliente').first().json.destino }}",
+            "tipo": "texto",
+            "texto": "Hubo un problema procesando tu solicitud. Escribe tu mensaje de nuevo en un momento."
+          },
+          "schema": [
+            { "id": "canal", "displayName": "canal", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "destino", "displayName": "destino", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "tipo", "displayName": "tipo", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "texto", "displayName": "texto", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": { "waitForSubWorkflow": true }
+      }
+    },
+    {
+      "id": "7c9e1b24-5a3f-4d68-9b21-0a1c2d3e4f0c",
+      "name": "Registrar LOG_ERRORES",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [2752, 240],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "LOG_ERRORES"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "fecha": "={{ $now.toISO() }}",
+            "workflow": "Bot Ventas Refacciones v3",
+            "nodo": "={{ 'Agente de Ventas (' + $('Resolver Cliente').first().json.canal + ')' }}",
+            "chat_id": "={{ $('Resolver Cliente').first().json.chat_id }}",
+            "mensaje_usuario": "={{ $('Resolver Cliente').first().json.texto }}",
+            "error": "={{ $('Evaluar Respuesta Agente').first().json.error }}"
+          },
+          "schema": [
+            { "id": "fecha", "displayName": "fecha", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "workflow", "displayName": "workflow", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "nodo", "displayName": "nodo", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "chat_id", "displayName": "chat_id", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "mensaje_usuario", "displayName": "mensaje_usuario", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "error", "displayName": "error", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Mensaje Telegram": {
+      "main": [[{ "node": "Normalizar Entrada", "type": "main", "index": 0 }]]
+    },
+    "Mensaje WhatsApp": {
+      "main": [[{ "node": "Normalizar Entrada", "type": "main", "index": 0 }]]
+    },
+    "Normalizar Entrada": {
+      "main": [[{ "node": "Leer Clientes", "type": "main", "index": 0 }]]
+    },
+    "Leer Clientes": {
+      "main": [[{ "node": "Resolver Cliente", "type": "main", "index": 0 }]]
+    },
+    "Resolver Cliente": {
+      "main": [[{ "node": "¿Registrar Contacto?", "type": "main", "index": 0 }]]
+    },
+    "¿Registrar Contacto?": {
+      "main": [
+        [{ "node": "Guardar Cliente", "type": "main", "index": 0 }],
+        [{ "node": "Leer Carritos", "type": "main", "index": 0 }]
+      ]
+    },
+    "Guardar Cliente": {
+      "main": [[{ "node": "Leer Carritos", "type": "main", "index": 0 }]]
+    },
+    "Leer Carritos": {
+      "main": [[{ "node": "Cargar Contexto Cliente", "type": "main", "index": 0 }]]
+    },
+    "Cargar Contexto Cliente": {
+      "main": [[{ "node": "Agente de Ventas", "type": "main", "index": 0 }]]
+    },
+    "Agente de Ventas": {
+      "main": [
+        [{ "node": "Evaluar Respuesta Agente", "type": "main", "index": 0 }],
+        [{ "node": "Evaluar Respuesta Agente", "type": "main", "index": 0 }]
+      ]
+    },
+    "Modelo Groq": {
+      "ai_languageModel": [[{ "node": "Agente de Ventas", "type": "ai_languageModel", "index": 0 }]]
+    },
+    "Memoria Conversación": {
+      "ai_memory": [[{ "node": "Agente de Ventas", "type": "ai_memory", "index": 0 }]]
+    },
+    "consultar_stock": {
+      "ai_tool": [[{ "node": "Agente de Ventas", "type": "ai_tool", "index": 0 }]]
+    },
+    "carrito": {
+      "ai_tool": [[{ "node": "Agente de Ventas", "type": "ai_tool", "index": 0 }]]
+    },
+    "recomendaciones": {
+      "ai_tool": [[{ "node": "Agente de Ventas", "type": "ai_tool", "index": 0 }]]
+    },
+    "cotizacion_pdf": {
+      "ai_tool": [[{ "node": "Agente de Ventas", "type": "ai_tool", "index": 0 }]]
+    },
+    "registrar_pedido": {
+      "ai_tool": [[{ "node": "Agente de Ventas", "type": "ai_tool", "index": 0 }]]
+    },
+    "consultar_envio": {
+      "ai_tool": [[{ "node": "Agente de Ventas", "type": "ai_tool", "index": 0 }]]
+    },
+    "Evaluar Respuesta Agente": {
+      "main": [[{ "node": "¿Tiene Respuesta?", "type": "main", "index": 0 }]]
+    },
+    "¿Tiene Respuesta?": {
+      "main": [
+        [{ "node": "¿Pide Telefono?", "type": "main", "index": 0 }],
+        [{ "node": "Responder Error Cliente", "type": "main", "index": 0 }]
+      ]
+    },
+    "¿Pide Telefono?": {
+      "main": [
+        [{ "node": "Pedir Contacto", "type": "main", "index": 0 }],
+        [{ "node": "Responder Cliente", "type": "main", "index": 0 }]
+      ]
+    },
+    "Responder Error Cliente": {
+      "main": [[{ "node": "Registrar LOG_ERRORES", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {}
+}

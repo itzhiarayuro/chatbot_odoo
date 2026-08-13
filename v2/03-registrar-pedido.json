@@ -1,0 +1,160 @@
+{
+  "name": "Registrar Pedido",
+  "nodes": [
+    {
+      "id": "6dec5511-cc76-4d59-91ab-36d937029c9d",
+      "name": "Datos del Pedido",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 96],
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            { "name": "cliente" },
+            { "name": "contacto" },
+            { "name": "pedido" },
+            { "name": "items", "type": "array" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "c87cbdd0-9c0e-4895-975c-73adf57ffdb2",
+      "name": "Leer Stock_Real",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [224, 96],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Stock_Real"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a2a744e8-3171-42a7-b765-931eecfbdf10",
+      "name": "Calcular Total",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [448, 96],
+      "parameters": {
+        "jsCode": "// Datos del pedido (vienen del trigger, no del stock)\nconst order = $('Datos del Pedido').first().json;\n\n// items = lista de { default_code, qty } que rellena la IA\nlet items = order.items;\nif (typeof items === 'string') {\n  items = JSON.parse(items);\n}\nif (!Array.isArray(items) || items.length === 0) {\n  throw new Error('El pedido no contiene items estructurados (lista de { default_code, qty }).');\n}\n\n// Indexar el stock por referencia (default_code)\nconst stockByCode = {};\nfor (const row of $('Leer Stock_Real').all()) {\n  stockByCode[row.json.default_code] = row.json;\n}\n\n// Generamos UNA fila por producto para poder restar por referencia en Ventas_Bot.\n// pedido_id agrupa todas las líneas de este mismo pedido (útil para limpieza/archivo).\nconst pedidoId = $execution.id;\nconst fecha = new Date().toISOString();\n\nconst lineas = [];\nlet total = 0;\nfor (const it of items) {\n  const code = it.default_code;\n  const qty = Number(it.qty);\n  const row = stockByCode[code];\n  // Regla: si la referencia NO existe en Stock_Real, detener el flujo con error visible\n  if (!row) {\n    throw new Error('Producto no encontrado en Stock_Real: ' + code);\n  }\n  const precio_unitario = Number(row.list_price);\n  const subtotal = Number((qty * precio_unitario).toFixed(2));\n  total = total + subtotal;\n  lineas.push({\n    json: {\n      fecha: fecha,\n      pedido_id: pedidoId,\n      cliente: order.cliente,\n      contacto: order.contacto,\n      pedido: order.pedido,\n      default_code: code,\n      name: row.name,\n      qty: qty,\n      precio_unitario: precio_unitario,\n      subtotal: subtotal,\n    },\n  });\n}\n\ntotal = Number(total.toFixed(2));\n\n// Texto legible del desglose para incluir en la notificación\nconst desgloseTexto = lineas\n  .map(function (l) {\n    return l.json.qty + ' x ' + l.json.name + ' (' + l.json.default_code + ') @ ' + l.json.precio_unitario + ' = ' + l.json.subtotal;\n  })\n  .join('\\n');\n\n// Añadimos total y desglose_texto a cada línea (mismo valor) para usarlos en la notificación.\nfor (const l of lineas) {\n  l.json.total = total;\n  l.json.desglose_texto = desgloseTexto;\n}\n\nreturn lineas;"
+      }
+    },
+    {
+      "id": "fbd617f7-01f5-4d8d-92e2-9cf9992e9cf0",
+      "name": "Guardar Ventas_Bot",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [672, 0],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "82dc38HknYYl6sbZ",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY",
+          "cachedResultName": "Bot Odoo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ventas_Bot"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "fecha": "={{ $json.fecha }}",
+            "pedido_id": "={{ $json.pedido_id }}",
+            "cliente": "={{ $json.cliente }}",
+            "contacto": "={{ $json.contacto }}",
+            "default_code": "={{ $json.default_code }}",
+            "name": "={{ $json.name }}",
+            "qty": "={{ $json.qty }}",
+            "precio_unitario": "={{ $json.precio_unitario }}",
+            "subtotal": "={{ $json.subtotal }}"
+          },
+          "schema": [
+            { "id": "fecha", "displayName": "fecha", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "pedido_id", "displayName": "pedido_id", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "cliente", "displayName": "cliente", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "contacto", "displayName": "contacto", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "default_code", "displayName": "default_code", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "name", "displayName": "name", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "qty", "displayName": "qty", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "precio_unitario", "displayName": "precio_unitario", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false },
+            { "id": "subtotal", "displayName": "subtotal", "type": "string", "canBeUsedToMatch": false, "display": true, "required": false }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "24e83f33-4f4d-4e2b-a84d-fb4b1f81f2a3",
+      "name": "Avisar Pedido (Telegram)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [672, 192],
+      "executeOnce": true,
+      "webhookId": "30ed53c7-75f3-4e57-8ead-4ee66a878fd8",
+      "credentials": {
+        "telegramApi": {
+          "id": "fFSxTwVJ2q8Q2B3I",
+          "name": "Telegram account"
+        }
+      },
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "676905790",
+        "text": "=🛒 *NUEVO PEDIDO*\n\n👤 Cliente: {{ $json.cliente }}\n📞 Contacto: {{ $json.contacto }}\n\n📦 Pedido:\n{{ $json.pedido }}\n\n🧾 Desglose:\n{{ $json.desglose_texto }}\n\n💰 Total: {{ $json.total }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Datos del Pedido": {
+      "main": [[{ "node": "Leer Stock_Real", "type": "main", "index": 0 }]]
+    },
+    "Leer Stock_Real": {
+      "main": [[{ "node": "Calcular Total", "type": "main", "index": 0 }]]
+    },
+    "Calcular Total": {
+      "main": [
+        [
+          { "node": "Guardar Ventas_Bot", "type": "main", "index": 0 },
+          { "node": "Avisar Pedido (Telegram)", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "meta": {},
+  "pinData": {}
+}
