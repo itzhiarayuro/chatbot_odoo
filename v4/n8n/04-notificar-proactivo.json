@@ -1,0 +1,63 @@
+{
+  "name": "04 — Notificador proactivo",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "notificar",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-notificar",
+      "name": "Webhook — notificar",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "api-notificar-proactivo"
+    },
+    {
+      "parameters": {
+        "jsCode": "// La API nos envía un Mensaje. Lo reempaquetamos para el flujo 02.\nconst m = $input.first().json.body;\nreturn [{ json: m }];"
+      },
+      "id": "reempaquetar",
+      "name": "Reempaquetar mensaje",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.N8N_WEBHOOK_ENVIAR_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: $json }) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "llamar-enviar",
+      "name": "Llamar flujo 02",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\":true}"
+      },
+      "id": "ok",
+      "name": "Responder OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [900, 300]
+    }
+  ],
+  "connections": {
+    "Webhook — notificar": { "main": [[{ "node": "Reempaquetar mensaje", "type": "main", "index": 0 }]] },
+    "Reempaquetar mensaje": { "main": [[{ "node": "Llamar flujo 02", "type": "main", "index": 0 }]] },
+    "Llamar flujo 02": { "main": [[{ "node": "Responder OK", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "meta": {
+    "description": "La API Python empuja mensajes proactivos (facturas, avisos de envío, seguimiento) a este webhook. n8n los reenvía al canal del cliente usando el flujo 02. Sin decisiones de negocio aquí."
+  }
+}

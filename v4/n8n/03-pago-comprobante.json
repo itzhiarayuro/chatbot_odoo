@@ -1,0 +1,110 @@
+{
+  "name": "03 — Comprobante de pago",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message"]
+      },
+      "id": "trigger-telegram",
+      "name": "Telegram Trigger — foto",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300],
+      "webhookId": "telegram-foto-pago",
+      "credentials": {
+        "telegramApi": { "id": "1", "name": "Telegram Bot" }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.message?.photo }}",
+              "rightValue": "",
+              "operator": { "type": "object", "operation": "exists" }
+            }
+          ]
+        }
+      },
+      "id": "es-foto",
+      "name": "¿Es foto?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "get",
+        "fileId": "={{ ($json.message?.photo || []).slice(-1)[0]?.file_id }}"
+      },
+      "id": "get-file",
+      "name": "Obtener archivo",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [680, 200],
+      "credentials": {
+        "telegramApi": { "id": "1", "name": "Telegram Bot" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://api.telegram.org/file/bot{{ $credentials.telegramApi.accessToken }}/{{ $json.result.file_path }}",
+        "options": { "response": { "response": { "responseFormat": "file" } } }
+      },
+      "id": "download",
+      "name": "Descargar imagen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const img = $input.first().binary?.data;\nconst from = $('Telegram Trigger — foto').first().json.message?.from || {};\nreturn [{\n  json: {\n    telefono: String(from.id || \"\"),\n    imagen_b64: img ? img.data : \"\",\n    canal: \"telegram\",\n    referencia: \"\"\n  }\n}];"
+      },
+      "id": "armar-payload",
+      "name": "Armar payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.API_URL }}/pagos/comprobante",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "x-api-key", "value": "={{ $env.API_TOKEN }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": { "timeout": 45000 }
+      },
+      "id": "api-pago",
+      "name": "POST /pagos/comprobante",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 200]
+    }
+  ],
+  "connections": {
+    "Telegram Trigger — foto": { "main": [[{ "node": "¿Es foto?", "type": "main", "index": 0 }]] },
+    "¿Es foto?": {
+      "main": [
+        [{ "node": "Obtener archivo", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Obtener archivo": { "main": [[{ "node": "Descargar imagen", "type": "main", "index": 0 }]] },
+    "Descargar imagen": { "main": [[{ "node": "Armar payload", "type": "main", "index": 0 }]] },
+    "Armar payload": { "main": [[{ "node": "POST /pagos/comprobante", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "meta": {
+    "description": "El cliente manda la foto del pago → n8n la descarga → POST /pagos/comprobante → la API genera la factura y avisa al cliente. Sin lógica de negocio aquí."
+  }
+}

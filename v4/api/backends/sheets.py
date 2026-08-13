@@ -1,0 +1,418 @@
+"""Backend sobre Google Sheets.
+
+Es el que se usa en la demo: el cliente ve el inventario y los pedidos moverse
+en vivo en la hoja mientras habla con el bot, y eso vende más que cualquier
+explicación.
+
+Autenticación, en orden:
+  1. `SHEETS_CREDENCIALES_JSON` con el JSON de la cuenta de servicio.
+  2. Credenciales del entorno (en Cloud Run la cuenta de servicio va adjunta,
+     así que no hay ningún archivo de llaves que manejar).
+
+Pestañas esperadas en el documento:
+  Stock_Real | Clientes | Carritos | Pedidos | Envios
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from datetime import datetime
+
+from ..modelos import (
+    Carrito,
+    Cliente,
+    Envio,
+    EstadoEnvio,
+    EstadoPedido,
+    LineaPedido,
+    Pedido,
+    Producto,
+    ahora,
+)
+from .base import Backend
+
+log = logging.getLogger(__name__)
+
+ALCANCE = ["https://www.googleapis.com/auth/spreadsheets"]
+
+CABECERAS: dict[str, list[str]] = {
+    "Stock_Real": ["default_code", "name", "list_price", "stock_real"],
+    "Clientes": [
+        "telefono", "chat_id", "nombre", "canal", "direccion",
+        "creado_en", "ultimo_contacto",
+    ],
+    "Carritos": [
+        "telefono", "default_code", "name", "qty", "precio_unitario", "actualizado_en",
+    ],
+    "Pedidos": [
+        "pedido_id", "telefono", "cliente", "canal", "destino", "direccion_entrega",
+        "estado", "total", "detalle", "lineas_json", "creado_en",
+        "pago_referencia", "pago_validado_en", "factura_numero", "facturado_en",
+    ],
+    "Envios": [
+        "pedido_id", "telefono", "canal", "destino", "estado", "direccion_destino",
+        "transportadora", "numero_guia", "creado_en", "eta_at",
+        "estado_notificado", "confirmado_en", "nota",
+    ],
+}
+
+
+def _fecha_a_texto(valor: datetime | None) -> str:
+    return valor.isoformat() if valor else ""
+
+
+def _texto_a_fecha(valor: str) -> datetime | None:
+    texto = str(valor or "").strip()
+    if not texto:
+        return None
+    try:
+        return datetime.fromisoformat(texto.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _num(valor, defecto: float = 0.0) -> float:
+    try:
+        texto = str(valor).strip().replace(",", "")
+        return float(texto) if texto else defecto
+    except (TypeError, ValueError):
+        return defecto
+
+
+class BackendSheets(Backend):
+    nombre = "sheets"
+
+    def __init__(self, documento_id: str, credenciales_json: str = "",
+                 ttl_cache_s: float = 20.0) -> None:
+        if not documento_id:
+            raise ValueError("Falta SHEETS_DOCUMENTO_ID")
+        self.documento_id = documento_id
+        self._credenciales_json = credenciales_json
+        self._servicio = None
+        self._candado = threading.RLock()
+        self._cache: dict[str, tuple[float, list[dict]]] = {}
+        self._ttl = ttl_cache_s
+
+    # --- plomería -------------------------------------------------------------
+    def _api(self):
+        if self._servicio is not None:
+            return self._servicio
+        from googleapiclient.discovery import build  # import perezoso
+
+        if self._credenciales_json:
+            from google.oauth2 import service_account
+
+            info = json.loads(self._credenciales_json)
+            cred = service_account.Credentials.from_service_account_info(
+                info, scopes=ALCANCE
+            )
+        else:
+            import google.auth
+
+            cred, _ = google.auth.default(scopes=ALCANCE)
+
+        self._servicio = build("sheets", "v4", credentials=cred, cache_discovery=False)
+        return self._servicio
+
+    def _leer(self, pestana: str, usar_cache: bool = True) -> list[dict]:
+        ahora_s = time.monotonic()
+        if usar_cache:
+            guardado = self._cache.get(pestana)
+            if guardado and (ahora_s - guardado[0]) < self._ttl:
+                return guardado[1]
+
+        respuesta = (
+            self._api()
+            .spreadsheets()
+            .values()
+            .get(spreadsheetId=self.documento_id, range=f"{pestana}!A:Z")
+            .execute()
+        )
+        filas = respuesta.get("values", [])
+        if not filas:
+            self._cache[pestana] = (ahora_s, [])
+            return []
+
+        cabecera = [str(c).strip() for c in filas[0]]
+        registros: list[dict] = []
+        for fila in filas[1:]:
+            fila = list(fila) + [""] * (len(cabecera) - len(fila))
+            registro = {cabecera[i]: fila[i] for i in range(len(cabecera))}
+            if any(str(v).strip() for v in registro.values()):
+                registros.append(registro)
+
+        self._cache[pestana] = (ahora_s, registros)
+        return registros
+
+    def _escribir_todo(self, pestana: str, registros: list[dict]) -> None:
+        """Reescribe la pestaña completa. A escala de demo es lo más simple y
+        evita las condiciones de carrera de escribir por número de fila."""
+        cabecera = CABECERAS[pestana]
+        valores = [cabecera]
+        for r in registros:
+            valores.append([str(r.get(col, "")) for col in cabecera])
+
+        with self._candado:
+            api = self._api().spreadsheets().values()
+            api.clear(spreadsheetId=self.documento_id, range=f"{pestana}!A:Z").execute()
+            api.update(
+                spreadsheetId=self.documento_id,
+                range=f"{pestana}!A1",
+                valueInputOption="RAW",
+                body={"values": valores},
+            ).execute()
+        self._cache.pop(pestana, None)
+
+    # --- catálogo -------------------------------------------------------------
+    def listar_productos(self) -> list[Producto]:
+        salida = []
+        for r in self._leer("Stock_Real"):
+            codigo = str(r.get("default_code", "")).strip()
+            if not codigo:
+                continue
+            salida.append(
+                Producto(
+                    default_code=codigo,
+                    name=str(r.get("name", "")).strip(),
+                    list_price=_num(r.get("list_price")),
+                    stock_real=int(_num(r.get("stock_real"))),
+                )
+            )
+        return salida
+
+    def reemplazar_productos(self, productos: list[Producto]) -> int:
+        self._escribir_todo(
+            "Stock_Real",
+            [
+                {
+                    "default_code": p.default_code,
+                    "name": p.name,
+                    "list_price": p.list_price,
+                    "stock_real": p.stock_real,
+                }
+                for p in productos
+            ],
+        )
+        return len(productos)
+
+    # --- clientes -------------------------------------------------------------
+    def listar_clientes(self) -> list[Cliente]:
+        salida = []
+        for r in self._leer("Clientes"):
+            salida.append(
+                Cliente(
+                    telefono=str(r.get("telefono", "")).strip(),
+                    chat_id=str(r.get("chat_id", "")).strip(),
+                    nombre=str(r.get("nombre", "")).strip(),
+                    canal=str(r.get("canal", "telegram")).strip() or "telegram",
+                    direccion=str(r.get("direccion", "")).strip(),
+                    creado_en=_texto_a_fecha(r.get("creado_en", "")),
+                    ultimo_contacto=_texto_a_fecha(r.get("ultimo_contacto", "")),
+                )
+            )
+        return salida
+
+    def guardar_cliente(self, cliente: Cliente) -> None:
+        registros = self._leer("Clientes", usar_cache=False)
+        nuevo = {
+            "telefono": cliente.telefono,
+            "chat_id": cliente.chat_id,
+            "nombre": cliente.nombre,
+            "canal": cliente.canal,
+            "direccion": cliente.direccion,
+            "creado_en": _fecha_a_texto(cliente.creado_en or ahora()),
+            "ultimo_contacto": _fecha_a_texto(cliente.ultimo_contacto or ahora()),
+        }
+        for r in registros:
+            mismo_tel = cliente.telefono and str(r.get("telefono", "")).strip() == cliente.telefono
+            mismo_chat = (
+                not cliente.telefono
+                and str(r.get("chat_id", "")).strip() == cliente.chat_id
+                and str(r.get("canal", "")).strip() == cliente.canal
+            )
+            if mismo_tel or mismo_chat:
+                nuevo["creado_en"] = r.get("creado_en") or nuevo["creado_en"]
+                r.update(nuevo)
+                break
+        else:
+            registros.append(nuevo)
+        self._escribir_todo("Clientes", registros)
+
+    # --- carrito --------------------------------------------------------------
+    def leer_carrito(self, telefono: str) -> Carrito:
+        lineas, ultima = [], None
+        for r in self._leer("Carritos"):
+            if str(r.get("telefono", "")).strip() != telefono:
+                continue
+            qty = int(_num(r.get("qty")))
+            if qty <= 0:  # borrado suave
+                continue
+            lineas.append(
+                LineaPedido(
+                    default_code=str(r.get("default_code", "")).strip(),
+                    name=str(r.get("name", "")).strip(),
+                    qty=qty,
+                    precio_unitario=_num(r.get("precio_unitario")),
+                )
+            )
+            fecha = _texto_a_fecha(r.get("actualizado_en", ""))
+            if fecha and (ultima is None or fecha > ultima):
+                ultima = fecha
+        return Carrito(telefono=telefono, lineas=lineas, actualizado_en=ultima)
+
+    def escribir_carrito(self, carrito: Carrito) -> None:
+        registros = self._leer("Carritos", usar_cache=False)
+        marca = _fecha_a_texto(carrito.actualizado_en or ahora())
+        deseadas = {l.default_code: l for l in carrito.lineas if l.qty > 0}
+
+        for r in registros:
+            if str(r.get("telefono", "")).strip() != carrito.telefono:
+                continue
+            codigo = str(r.get("default_code", "")).strip()
+            linea = deseadas.pop(codigo, None)
+            if linea:
+                r.update({
+                    "name": linea.name,
+                    "qty": linea.qty,
+                    "precio_unitario": linea.precio_unitario,
+                    "actualizado_en": marca,
+                })
+            elif int(_num(r.get("qty"))) > 0:
+                r.update({"qty": 0, "actualizado_en": marca})
+
+        for linea in deseadas.values():
+            registros.append({
+                "telefono": carrito.telefono,
+                "default_code": linea.default_code,
+                "name": linea.name,
+                "qty": linea.qty,
+                "precio_unitario": linea.precio_unitario,
+                "actualizado_en": marca,
+            })
+        self._escribir_todo("Carritos", registros)
+
+    # --- pedidos --------------------------------------------------------------
+    def listar_pedidos(self, telefono: str | None = None) -> list[Pedido]:
+        salida = []
+        for r in self._leer("Pedidos"):
+            pid = str(r.get("pedido_id", "")).strip()
+            if not pid:
+                continue
+            if telefono and str(r.get("telefono", "")).strip() != telefono:
+                continue
+            try:
+                crudas = json.loads(r.get("lineas_json") or "[]")
+            except json.JSONDecodeError:
+                crudas = []
+            try:
+                estado = EstadoPedido(str(r.get("estado", "")).strip())
+            except ValueError:
+                estado = EstadoPedido.PENDIENTE_PAGO
+            salida.append(
+                Pedido(
+                    pedido_id=pid,
+                    telefono=str(r.get("telefono", "")).strip(),
+                    cliente=str(r.get("cliente", "")).strip(),
+                    canal=str(r.get("canal", "telegram")).strip() or "telegram",
+                    destino=str(r.get("destino", "")).strip(),
+                    direccion_entrega=str(r.get("direccion_entrega", "")).strip(),
+                    lineas=[LineaPedido(**l) for l in crudas],
+                    estado=estado,
+                    creado_en=_texto_a_fecha(r.get("creado_en", "")) or ahora(),
+                    pago_referencia=str(r.get("pago_referencia", "")).strip(),
+                    pago_validado_en=_texto_a_fecha(r.get("pago_validado_en", "")),
+                    factura_numero=str(r.get("factura_numero", "")).strip(),
+                    facturado_en=_texto_a_fecha(r.get("facturado_en", "")),
+                )
+            )
+        return sorted(salida, key=lambda p: p.creado_en)
+
+    def guardar_pedido(self, pedido: Pedido) -> None:
+        registros = self._leer("Pedidos", usar_cache=False)
+        detalle = " | ".join(f"{l.qty}x {l.name}" for l in pedido.lineas)
+        nuevo = {
+            "pedido_id": pedido.pedido_id,
+            "telefono": pedido.telefono,
+            "cliente": pedido.cliente,
+            "canal": pedido.canal,
+            "destino": pedido.destino,
+            "direccion_entrega": pedido.direccion_entrega,
+            "estado": pedido.estado.value,
+            "total": pedido.total,
+            "detalle": detalle,
+            "lineas_json": json.dumps(
+                [l.model_dump() for l in pedido.lineas], ensure_ascii=False
+            ),
+            "creado_en": _fecha_a_texto(pedido.creado_en),
+            "pago_referencia": pedido.pago_referencia,
+            "pago_validado_en": _fecha_a_texto(pedido.pago_validado_en),
+            "factura_numero": pedido.factura_numero,
+            "facturado_en": _fecha_a_texto(pedido.facturado_en),
+        }
+        for r in registros:
+            if str(r.get("pedido_id", "")).strip() == pedido.pedido_id:
+                r.update(nuevo)
+                break
+        else:
+            registros.append(nuevo)
+        self._escribir_todo("Pedidos", registros)
+
+    # --- envíos ---------------------------------------------------------------
+    def listar_envios(self, telefono: str | None = None) -> list[Envio]:
+        salida = []
+        for r in self._leer("Envios", usar_cache=False):
+            pid = str(r.get("pedido_id", "")).strip()
+            if not pid:
+                continue
+            if telefono and str(r.get("telefono", "")).strip() != telefono:
+                continue
+            try:
+                estado = EstadoEnvio(str(r.get("estado", "")).strip())
+            except ValueError:
+                estado = EstadoEnvio.CONFIRMADO
+            salida.append(
+                Envio(
+                    pedido_id=pid,
+                    telefono=str(r.get("telefono", "")).strip(),
+                    canal=str(r.get("canal", "telegram")).strip() or "telegram",
+                    destino=str(r.get("destino", "")).strip(),
+                    estado=estado,
+                    direccion_destino=str(r.get("direccion_destino", "")).strip(),
+                    transportadora=str(r.get("transportadora", "")).strip(),
+                    numero_guia=str(r.get("numero_guia", "")).strip(),
+                    creado_en=_texto_a_fecha(r.get("creado_en", "")) or ahora(),
+                    eta_at=_texto_a_fecha(r.get("eta_at", "")),
+                    estado_notificado=str(r.get("estado_notificado", "")).strip(),
+                    confirmado_en=_texto_a_fecha(r.get("confirmado_en", "")),
+                    nota=str(r.get("nota", "")).strip(),
+                )
+            )
+        return sorted(salida, key=lambda e: e.creado_en)
+
+    def guardar_envio(self, envio: Envio) -> None:
+        registros = self._leer("Envios", usar_cache=False)
+        nuevo = {
+            "pedido_id": envio.pedido_id,
+            "telefono": envio.telefono,
+            "canal": envio.canal,
+            "destino": envio.destino,
+            "estado": envio.estado.value,
+            "direccion_destino": envio.direccion_destino,
+            "transportadora": envio.transportadora,
+            "numero_guia": envio.numero_guia,
+            "creado_en": _fecha_a_texto(envio.creado_en),
+            "eta_at": _fecha_a_texto(envio.eta_at),
+            "estado_notificado": envio.estado_notificado,
+            "confirmado_en": _fecha_a_texto(envio.confirmado_en),
+            "nota": envio.nota,
+        }
+        for r in registros:
+            if str(r.get("pedido_id", "")).strip() == envio.pedido_id:
+                r.update(nuevo)
+                break
+        else:
+            registros.append(nuevo)
+        self._escribir_todo("Envios", registros)

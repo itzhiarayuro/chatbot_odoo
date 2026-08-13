@@ -1,0 +1,227 @@
+"""Registrar pedidos y cotizar.
+
+Acá vive la corrección de sobreventa: v2 comprobaba que la referencia existiera
+pero nunca que hubiera existencias suficientes. Con un solo cliente de demo no
+se nota; con dos clientes a la vez se vende dos veces lo mismo. En v4 el stock
+se recalcula **justo antes de escribir** y el pedido se rechaza con el detalle
+de lo que faltó.
+"""
+
+from __future__ import annotations
+
+import base64
+
+from pydantic import BaseModel, Field
+
+from ..documentos import comprobante_pedido, cotizacion
+from ..modelos import EstadoPedido, LineaPedido, Mensaje, Pedido, ahora
+from .catalogo import buscar_uno, productos_disponibles
+from .registro import Contexto, Herramienta
+
+
+class ItemPedido(BaseModel):
+    default_code: str = Field(description="Referencia exacta del inventario.")
+    qty: int = Field(description="Cantidad de unidades.")
+
+
+class EntradaRegistrarPedido(BaseModel):
+    items: list[ItemPedido] = Field(
+        default_factory=list,
+        description=(
+            "Productos a pedir. Si se deja vacío se toma el carrito guardado "
+            "del cliente, que es lo normal."
+        ),
+    )
+    direccion_entrega: str = Field(
+        default="",
+        description="Dirección donde se entrega. Pídesela al cliente si no la sabes.",
+    )
+
+
+def _lineas_desde(ctx: Contexto, items: list[ItemPedido]) -> tuple[list[LineaPedido], str]:
+    """Convierte lo pedido en líneas con precio real, o explica qué falló."""
+    catalogo = {p.default_code: p for p in productos_disponibles(ctx.backend)}
+
+    if items:
+        deseado: dict[str, int] = {}
+        for item in items:
+            codigo = (item.default_code or "").strip()
+            if not codigo:
+                continue
+            deseado[codigo] = deseado.get(codigo, 0) + max(0, item.qty)
+    else:
+        carrito = ctx.backend.leer_carrito(ctx.telefono)
+        if carrito.vacio:
+            return [], "El carrito está vacío, no hay nada que registrar."
+        deseado = {l.default_code: l.qty for l in carrito.lineas}
+
+    lineas: list[LineaPedido] = []
+    faltantes: list[str] = []
+    for codigo, cantidad in deseado.items():
+        if cantidad <= 0:
+            continue
+        producto = catalogo.get(codigo)
+        if not producto:
+            faltantes.append(f"{codigo} no existe en el inventario")
+            continue
+        if cantidad > producto.disponible:
+            faltantes.append(
+                f"{producto.name} ({codigo}): pidió {cantidad} y solo hay {producto.disponible}"
+            )
+            continue
+        lineas.append(
+            LineaPedido(
+                default_code=codigo,
+                name=producto.name,
+                qty=cantidad,
+                precio_unitario=producto.list_price,
+            )
+        )
+
+    if faltantes:
+        return [], (
+            "No se registró el pedido porque no alcanza el inventario:\n- "
+            + "\n- ".join(faltantes)
+            + "\nDile al cliente exactamente qué faltó y ofrécele ajustar cantidades."
+        )
+    if not lineas:
+        return [], "No hay líneas válidas para registrar."
+    return lineas, ""
+
+
+def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
+    falta = ctx.exige_telefono()
+    if falta:
+        return falta
+
+    lineas, problema = _lineas_desde(ctx, entrada.items)
+    if problema:
+        return problema
+
+    config = ctx.config
+    numero = ctx.backend.siguiente_consecutivo(
+        "PED", [p.pedido_id for p in ctx.backend.listar_pedidos()]
+    )
+    pedido = Pedido(
+        pedido_id=numero,
+        telefono=ctx.telefono,
+        cliente=ctx.cliente.nombre or ctx.telefono,
+        canal=ctx.canal,
+        destino=ctx.destino,
+        direccion_entrega=(entrada.direccion_entrega or ctx.cliente.direccion or "").strip(),
+        lineas=lineas,
+        estado=EstadoPedido.PENDIENTE_PAGO,
+        creado_en=ahora(),
+    )
+    ctx.backend.guardar_pedido(pedido)
+
+    # El carrito ya se convirtió en pedido: se vacía para que no se pida doble.
+    carrito = ctx.backend.leer_carrito(ctx.telefono)
+    carrito.lineas = []
+    carrito.actualizado_en = ahora()
+    ctx.backend.escribir_carrito(carrito)
+
+    pdf, nombre = comprobante_pedido(config, pedido)
+    detalle = ", ".join(f"{l.qty}x {l.name}" for l in pedido.lineas)
+
+    salientes = [
+        Mensaje(
+            canal=ctx.canal,
+            destino=ctx.destino,
+            tipo="documento",
+            texto=(
+                f"Comprobante del pedido {numero} — Total {config.moneda}{pedido.total:g}.\n"
+                f"Para pagar: {config.datos_pago}\n"
+                "Cuando pague, mándeme la foto del comprobante por acá."
+            ),
+            archivo_b64=base64.b64encode(pdf).decode("ascii"),
+            archivo_nombre=nombre,
+        )
+    ]
+
+    if config.vendedor_destino:
+        salientes.append(
+            Mensaje(
+                canal=config.vendedor_canal or ctx.canal,
+                destino=config.vendedor_destino,
+                tipo="texto",
+                texto=(
+                    f"Nuevo pedido {numero} de {pedido.cliente} ({ctx.telefono})\n"
+                    f"{detalle}\nTotal {config.moneda}{pedido.total:g} — pendiente de pago."
+                ),
+            )
+        )
+
+    return (
+        f"Pedido {numero} registrado por {config.moneda}{pedido.total:g} ({detalle}). "
+        "Ya se le envió el comprobante en PDF con los datos de pago. "
+        "Dile que cuando pague mande la foto del comprobante por el chat. "
+        "No repitas el detalle completo, solo confirma en corto.",
+        salientes,
+    )
+
+
+class EntradaCotizacion(BaseModel):
+    nota: str = Field(default="", description="Comentario opcional para el cliente.")
+
+
+def _cotizar(entrada: EntradaCotizacion, ctx: Contexto):
+    falta = ctx.exige_telefono()
+    if falta:
+        return falta
+
+    carrito = ctx.backend.leer_carrito(ctx.telefono)
+    if carrito.vacio:
+        return "El carrito está vacío: no hay nada que cotizar. Arma primero el pedido."
+
+    config = ctx.config
+    numero = ctx.backend.siguiente_consecutivo(
+        "COT", [p.pedido_id for p in ctx.backend.listar_pedidos()]
+    )
+    pdf, nombre = cotizacion(
+        config, numero, ctx.cliente.nombre or ctx.telefono, ctx.telefono, carrito.lineas
+    )
+
+    texto = f"Cotización {numero} — Total {config.moneda}{carrito.total:g}"
+    if entrada.nota:
+        texto += f"\n{entrada.nota}"
+
+    return (
+        f"Cotización {numero} enviada al cliente en PDF por "
+        f"{config.moneda}{carrito.total:g}. Confírmalo en corto, sin repetir el detalle.",
+        [
+            Mensaje(
+                canal=ctx.canal,
+                destino=ctx.destino,
+                tipo="documento",
+                texto=texto,
+                archivo_b64=base64.b64encode(pdf).decode("ascii"),
+                archivo_nombre=nombre,
+            )
+        ],
+    )
+
+
+def herramientas() -> list[Herramienta]:
+    return [
+        Herramienta(
+            nombre="registrar_pedido",
+            descripcion=(
+                "Cierra la venta: registra el pedido y le manda al cliente el "
+                "comprobante en PDF con los datos de pago. Úsala SOLO cuando el "
+                "cliente confirme explícitamente. Toma el carrito guardado si no "
+                "le pasas items. Nunca calcules el total tú mismo."
+            ),
+            esquema=EntradaRegistrarPedido,
+            ejecutar=_registrar_pedido,
+        ),
+        Herramienta(
+            nombre="cotizacion_pdf",
+            descripcion=(
+                "Manda una cotización formal en PDF con lo que hay en el carrito. "
+                "Úsala si el cliente pide cotización, presupuesto o algo por escrito."
+            ),
+            esquema=EntradaCotizacion,
+            ejecutar=_cotizar,
+        ),
+    ]

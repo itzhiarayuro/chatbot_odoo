@@ -1,0 +1,78 @@
+{
+  "name": "05 — Tick logística (alternativa a Cloud Scheduler)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "minutes", "minutesInterval": 1 }] }
+      },
+      "id": "cron",
+      "name": "Cada minuto",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.API_URL }}/logistica/tick",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "x-api-key", "value": "={{ $env.API_TOKEN }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "tick",
+      "name": "POST /logistica/tick",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.avisos }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ]
+        }
+      },
+      "id": "hubo-avisos",
+      "name": "¿Hubo avisos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aquí se podrían registrar métricas o alertar si el tick falla.\n// Por ahora solo logea en la consola de n8n.\nconsole.log('Tick logística OK, avisos:', $json.avisos);\nreturn $input.all();"
+      },
+      "id": "log-avisos",
+      "name": "Log avisos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 200]
+    }
+  ],
+  "connections": {
+    "Cada minuto": { "main": [[{ "node": "POST /logistica/tick", "type": "main", "index": 0 }]] },
+    "POST /logistica/tick": { "main": [[{ "node": "¿Hubo avisos?", "type": "main", "index": 0 }]] },
+    "¿Hubo avisos?": {
+      "main": [
+        [{ "node": "Log avisos", "type": "main", "index": 0 }],
+        []
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "meta": {
+    "description": "Alternativa a Cloud Scheduler. Llama a POST /logistica/tick cada minuto para avanzar los envíos y mantener el contenedor de Cloud Run activo. Con Cloud Scheduler este flujo no hace falta."
+  }
+}
