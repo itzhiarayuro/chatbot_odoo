@@ -224,75 +224,205 @@ mensaje = Mensaje(
 
 ---
 
----
+## Despliegue a producción — guía completa para principiantes
 
-## Despliegue — Google Cloud Run (paso a paso)
+Esta sección existe para que **no necesites ayuda externa** la próxima vez. Cada paso
+incluye el error real que puede salir y cómo se resuelve — todos ocurrieron la primera
+vez que se desplegó este proyecto.
 
-Cloud Run arranca en 2-5 s (vs. ~50 s de Render free). La cuenta de servicio para Sheets sale de la misma consola.
+Sigue los pasos **en este orden exacto**. No te saltes ninguno.
 
-### 0. Requisitos previos
+### Paso 0 — Requisitos previos
 
-1. **Tener Google Cloud Console abierta** — https://console.cloud.google.com
-2. **Crear un proyecto** o usar uno existente
-3. **Instalar gcloud CLI** — https://cloud.google.com/sdk/docs/install
-4. **Autenticarse:**
+1. Cuenta de Google Cloud con un proyecto creado (o créalo en
+   https://console.cloud.google.com/projectcreate)
+2. `gcloud` CLI instalado — https://cloud.google.com/sdk/docs/install
+3. Autenticarte:
    ```bash
    gcloud auth login
-   gcloud config set project MI_PROYECTO_ID
    ```
 
-### 1. Preparar el archivo `.env`
+### Paso 1 — Averiguar tu PROJECT_ID
+
+**No lo inventes.** Lo ves así:
 
 ```bash
-cd chatbot_odoo/v4/api
+gcloud projects list
+```
 
-# Editar .env con tus valores reales
-cat > .env << 'EOF'
-# Configuración básica
-BACKEND=sheets              # o memoria, odoo
-CANAL=telegram              # o whatsapp
-FACTURACION=pdf             # o externo
-LOGISTICA=simulada          # o odoo
+O si ya hiciste `gcloud auth login`, aparece en el mensaje de bienvenida:
+```
+Your current project is [chatbot-odoo-505419].
+```
+
+Ese `chatbot-odoo-505419` es tu `PROJECT_ID`. Úsalo tal cual en todos los comandos
+siguientes — **reemplaza `TU_PROYECTO_ID` por el tuyo real**.
+
+```bash
+gcloud config set project TU_PROYECTO_ID
+```
+
+### Paso 2 — Google Sheets (solo si `BACKEND=sheets`)
+
+Si vas a usar Google Sheets como base de datos (recomendado para arrancar, es gratis),
+necesitas una **Service Account** — es una cuenta robot que el bot usa para leer/escribir
+tu hoja sin que tú tengas que dar tu contraseña personal.
+
+**2.1 — Activar las APIs**
+
+En [Google Cloud Console](https://console.cloud.google.com) → **APIs & Services → Library**,
+activa:
+- **Google Sheets API**
+- **Google Drive API**
+
+**2.2 — Crear la Service Account**
+
+```bash
+gcloud iam service-accounts create sheets-chatbot \
+  --display-name="Chatbot Odoo Sheets"
+```
+
+**2.3 — Descargar la clave JSON**
+
+```bash
+gcloud iam service-accounts keys create credentials.json \
+  --iam-account=sheets-chatbot@TU_PROYECTO_ID.iam.gserviceaccount.com
+```
+
+Esto crea `credentials.json` en tu carpeta actual. **Muévelo a `v4/api/`:**
+
+```bash
+mv credentials.json v4/api/credentials.json
+```
+
+**2.4 — Compartir tu Google Sheet con la Service Account**
+
+Abre el JSON y copia el valor de `"client_email"`:
+```
+sheets-chatbot@TU_PROYECTO_ID.iam.gserviceaccount.com
+```
+
+Abre tu Google Sheet → **Compartir** → pega ese email → dale rol **Editor** → **Enviar**
+(puedes desmarcar "Notificar a las personas").
+
+**2.5 — Para uso local:** en `v4/api/.env` agrega:
+```env
+SHEETS_DOCUMENTO_ID=el-id-de-tu-hoja-en-la-url
+GOOGLE_APPLICATION_CREDENTIALS=./credentials.json
+```
+
+**⚠️ Para producción en Cloud Run, NO uses ese archivo directo** — sigue el paso 3.
+
+### Paso 3 — Guardar las credenciales en Secret Manager (producción)
+
+Nunca subas `credentials.json` a git ni al contenedor de Docker. En Cloud Run se monta
+como **secret**.
+
+```bash
+# 1. Activar el servicio (una sola vez por proyecto)
+gcloud services enable secretmanager.googleapis.com
+
+# 2. Subir el JSON como secret
+gcloud secrets create sheets-credentials \
+  --replication-policy="automatic" \
+  --data-file=./v4/api/credentials.json
+
+# 3. Crear la service account que usará Cloud Run
+gcloud iam service-accounts create chatbot-odoo \
+  --display-name="Chatbot Odoo Cloud Run"
+```
+
+**Trampa conocida:** el siguiente comando puede fallar con
+`Service account ... does not exist` aunque acabes de crearla — es un delay de
+propagación de IAM. Espera 10-15 segundos y reinténtalo:
+
+```bash
+sleep 15
+
+gcloud secrets add-iam-policy-binding sheets-credentials \
+  --member=serviceAccount:chatbot-odoo@TU_PROYECTO_ID.iam.gserviceaccount.com \
+  --role=roles/secretmanager.secretAccessor
+```
+
+Este secret se monta en el paso 6, al desplegar.
+
+### Paso 4 — Preparar `v4/api/.env`
+
+```bash
+cd v4/api
+cp .env.ejemplo .env
+```
+
+Edítalo con tus valores reales:
+
+```env
+# Switches
+BACKEND=sheets               # sheets | odoo | memoria
+CANAL=telegram                # telegram | whatsapp
+FACTURACION=pdf                # pdf | externo
+LOGISTICA=simulada             # simulada | odoo
 DEMO_MINUTOS_ENTREGA=10
+PAGO_AUTOVALIDAR=true          # false en producción real
 
-# IAs
+# IA
 IA_ORDEN=groq,nvidia,groq_respaldo
-GROQ_API_KEY=gsk_...        # Tu API key de Groq
-NVIDIA_API_KEY=              # Opcional
+GROQ_API_KEY=gsk_...            # https://console.groq.com
 
-# Telegram
+# Telegram — token de BotFather
 TELEGRAM_BOT_TOKEN=123456:ABC...
 
-# Google Sheets (si BACKEND=sheets)
+# Google Sheets (si BACKEND=sheets, ver Paso 2)
 SHEETS_DOCUMENTO_ID=1abc...xyz
-GOOGLE_APPLICATION_CREDENTIALS=/path/o/variable
+GOOGLE_APPLICATION_CREDENTIALS=./credentials.json
 
-# Pagos
-PAGO_AUTOVALIDAR=true       # false en producción
+# n8n — déjalo comentado hasta el Paso 8
+# N8N_WEBHOOK_ENVIAR_URL=
 
-# n8n webhook
-N8N_WEBHOOK_ENVIAR_URL=https://tu-n8n.app.n8n.cloud/webhook/...
-
-# API
-API_TOKEN=tu-token-secreto-aqui
+# API — genera tu propio token, no lo dejes con el valor de ejemplo
+API_TOKEN=
 PORT=8080
-EOF
 ```
 
-### 2. Construir la imagen Docker
+**`API_TOKEN`** — lo inventas tú, protege tu API para que nadie más la llame. Genera uno
+seguro así:
+```bash
+python3 -c "import secrets; print(secrets.token_hex(32))"
+```
+Copia el resultado y pégalo en `API_TOKEN=`.
+
+**`N8N_WEBHOOK_ENVIAR_URL`** — no existe todavía. Se genera cuando importes el flujo
+`02-enviar-mensaje.json` en n8n (Paso 8). Déjalo comentado por ahora — el bot funciona
+sin él para pruebas directas.
+
+### Paso 5 — Construir la imagen Docker
 
 ```bash
-# Desde chatbot_odoo/v4/
+# Desde la raíz del repo (chatbot_odoo/)
+cd v4
 gcloud builds submit --tag gcr.io/TU_PROYECTO_ID/chatbot-odoo api/
-
-# Esto:
-# - Sube el código a Cloud Build
-# - Construye la imagen usando el Dockerfile
-# - La guarda en Container Registry
-# - Tarda ~2 minutos la primera vez
 ```
 
-### 3. Desplegar a Cloud Run
+Tarda 2-3 minutos la primera vez. Debe terminar con `SUCCESS`.
+
+**Trampa conocida:** el `CMD` del `Dockerfile` corre `uvicorn main:app`, no
+`uvicorn api.main:app`. Como el build se hace apuntando a la carpeta `api/`, dentro del
+contenedor los archivos quedan directo en `/app`, sin subcarpeta `api/`. Si ves en los
+logs de Cloud Run:
+```
+ModuleNotFoundError: No module named 'api'
+```
+es exactamente esto — ya está corregido en el `Dockerfile` de este repo, pero si lo
+modificas revisa que el `CMD` diga `main:app`.
+
+### Paso 6 — Desplegar a Cloud Run
+
+Arma la lista de variables desde tu `.env`:
+
+```bash
+ENV_VARS=$(cat api/.env | grep -v '^#' | grep -v '^$' | tr '\n' ',' | sed 's/,$//')
+```
+
+Y despliega **montando el secret de Google Sheets** (si aplica):
 
 ```bash
 gcloud run deploy chatbot-odoo \
@@ -301,136 +431,80 @@ gcloud run deploy chatbot-odoo \
   --region us-central1 \
   --allow-unauthenticated \
   --memory 512Mi \
-  --timeout 3600 \
-  --set-env-vars "BACKEND=sheets,CANAL=telegram,FACTURACION=pdf,..." \
-  --update-env-vars GROQ_API_KEY=gsk_...,TELEGRAM_BOT_TOKEN=123...,etc
+  --service-account=chatbot-odoo@TU_PROYECTO_ID.iam.gserviceaccount.com \
+  --set-env-vars "$ENV_VARS" \
+  --set-secrets="/app/credentials.json=sheets-credentials:latest"
 ```
 
-**O más simple**, si tienes el `.env` configurado:
+Si **no** usas Google Sheets (por ejemplo `BACKEND=memoria` para probar), omite
+`--service-account` y `--set-secrets`.
 
+**Después del deploy**, gcloud imprime la URL:
+```
+Service URL: https://chatbot-odoo-xxx-uc.a.run.app
+```
+Guárdala, la necesitas en los siguientes pasos.
+
+Prueba que arrancó:
 ```bash
-# Convertir .env a variables para Cloud Run
-ENV_VARS=$(cat api/.env | grep -v '^#' | grep -v '^$' | tr '\n' ',' | sed 's/,$//')
-
-gcloud run deploy chatbot-odoo \
-  --image gcr.io/TU_PROYECTO_ID/chatbot-odoo \
-  --platform managed \
-  --region us-central1 \
-  --allow-unauthenticated \
-  --set-env-vars "$ENV_VARS"
+curl https://chatbot-odoo-xxx-uc.a.run.app/health
 ```
 
-**Después del deploy:**
-- gcloud te dará la URL: `https://chatbot-odoo-xxx.run.app`
-- El servicio está vivo inmediatamente
-- Prueba: `curl https://chatbot-odoo-xxx.run.app/health`
-
-### 4. Configurar Cloud Scheduler (para logística)
-
-El `/logistica/tick` debe correr cada minuto para avanzar los envíos:
+### Paso 7 — Configurar Cloud Scheduler (mantiene vivo el envío/logística)
 
 ```bash
 gcloud scheduler jobs create http tick-logistica \
   --schedule "* * * * *" \
-  --uri "https://chatbot-odoo-xxx.run.app/logistica/tick" \
+  --uri "https://chatbot-odoo-xxx-uc.a.run.app/logistica/tick" \
   --http-method GET \
   --headers "x-api-key=TU_API_TOKEN" \
   --location us-central1
 ```
 
-Si no funciona la primera vez:
-```bash
-# Probar manualmente
-gcloud scheduler jobs run tick-logistica --location us-central1
+### Paso 8 — Importar flujos en n8n y conectar Telegram
 
-# Ver logs
-gcloud scheduler jobs list
+1. Entra a tu instancia de n8n (ej. `https://demo-odoo-dispartes.app.n8n.cloud/`)
+2. Importa en orden los 5 archivos de `v4/n8n/*.json`
+3. Configura variables de entorno en n8n:
+   - `API_URL` = tu URL de Cloud Run
+   - `API_TOKEN` = el mismo del `.env`
+4. Activa el flujo `02-enviar-mensaje.json` → copia su URL de webhook →
+   ponla en `.env` como `N8N_WEBHOOK_ENVIAR_URL` → redespliega (Paso 6 otra vez)
+5. En Telegram con BotFather, apunta el webhook del bot al flujo `01-canal-entrada.json`
+
+### Paso 9 — Conectar Odoo (sincronizar stock)
+
+En Odoo, en la acción automatizada que antes apuntaba a n8n, cambia la URL del webhook a:
 ```
-
-### 5. Conectar Telegram
-
-En BotFather en Telegram:
+https://chatbot-odoo-xxx-uc.a.run.app/stock/sync
 ```
-/setwebhook
-https://chatbot-odoo-xxx.run.app/chat
-```
+El payload de producto se queda igual (no cambia nada del lado de Odoo).
 
-O si n8n es tu intermediario, configurar n8n para que:
-- Reciba de Telegram
-- POST a `https://chatbot-odoo-xxx.run.app/chat`
-- Devuelva la respuesta
-
-### 6. Conectar Odoo (webhook de stock)
-
-En Odoo, crear acción automatizada que POST a:
-```
-https://chatbot-odoo-xxx.run.app/stock/sync
-```
-
-Con el payload de producto:
-```json
-{
-  "default_code": "AMO-JT-TR",
-  "name": "Amortiguador trasero Jetta",
-  "qty_available": 12.0,
-  "list_price": 890.0
-}
-```
-
-### 7. Ver logs en tiempo real
+### Ver logs (para debuggear cualquier paso)
 
 ```bash
-# Últimas líneas
-gcloud run logs read chatbot-odoo --limit 50
-
-# O en tiempo real
-gcloud run logs read chatbot-odoo --follow
+gcloud run services logs read chatbot-odoo --limit 50 --region us-central1
 ```
 
-### Troubleshooting despliegue
+(**No** es `gcloud run logs read` — ese comando no existe y da error `Invalid choice`.)
 
-**Error: "Archivo .env no encontrado en build"**
-- gcloud solo copia lo que está en git
-- Asegúrate de que `.env` está gitignored (no queremos secretos en git)
-- Las variables van con `--set-env-vars`, no en `.env`
+### Errores frecuentes al desplegar
 
-**Error: "Memory out of bounds"**
-- Cloud Run free = 256 MB
-- Si tu imagen es más grande, usa `--memory 512Mi` (paga)
-
-**El bot no responde**
-- Ver logs: `gcloud run logs read chatbot-odoo --limit 50`
-- Verificar token de Telegram: `TELEGRAM_BOT_TOKEN` correcto
-- Verificar URL en BotFather matches Cloud Run
-
----
-
-## Despliegue — Google Cloud Run (resumen rápido)
-
-```bash
-# 1. Construir
-gcloud builds submit --tag gcr.io/MI_PROYECTO/chatbot-odoo v4/api/
-
-# 2. Desplegar
-gcloud run deploy chatbot-odoo \
-  --image gcr.io/MI_PROYECTO/chatbot-odoo \
-  --platform managed \
-  --region us-central1 \
-  --allow-unauthenticated \
-  --set-env-vars "BACKEND=sheets,CANAL=telegram,..." 
-
-# 3. Cloud Scheduler (logística)
-gcloud scheduler jobs create http tick-logistica \
-  --schedule "* * * * *" \
-  --uri "https://TU-URL/logistica/tick"
-```
+| Error | Causa | Solución |
+|---|---|---|
+| `ModuleNotFoundError: No module named 'api'` | `CMD` del Dockerfile mal apuntado | Ver Paso 5 — debe decir `uvicorn main:app` |
+| `Service account ... does not exist` | Delay de propagación IAM | Esperar 10-15 s y reintentar |
+| `could not find source [api/]` | No estás en `v4/` al correr `gcloud builds submit` | `cd v4` antes de construir |
+| `Invalid choice: 'logs'` | Comando mal escrito | Usar `gcloud run services logs read`, no `gcloud run logs read` |
+| Deployment failed / timeout al iniciar | El contenedor no levantó el puerto 8080 | Revisar logs (arriba) — casi siempre es el mismo bug del Dockerfile |
+| `git pull` dice "divergent branches" | Tu rama local y la remota cambiaron por separado | `git pull --rebase origin NOMBRE_RAMA` |
+| API_KEY / TOKEN vacíos en runtime | El `.env` no se convirtió bien a `--set-env-vars` | Revisa con `echo "$ENV_VARS"` antes de desplegar |
 
 ### Alternativa — Render / Fly.io
 
-El `Dockerfile` es estándar. Solo cambia las variables de entorno en el dashboard.
-Para el tick de logística, activar el flujo n8n `05-tick-logistica.json`.
-
----
+El `Dockerfile` es estándar y sirve igual en otros hosts. Solo cambia las variables de
+entorno en su dashboard. Para el tick de logística sin Cloud Scheduler, activa el flujo
+n8n `05-tick-logistica.json`.
 
 ---
 
@@ -506,27 +580,6 @@ Endpoints:
 
 ---
 
-## Desarrollo local
-
-```bash
-cd v4
-
-# Sin llaves de IA (demo directa)
-MODO_SIMULADO=true python -m api.demo_local
-
-# Con llaves de IA
-MODO_SIMULADO=true GROQ_API_KEY=gsk_... python -m api.demo_local
-
-# Tests
-pip install -r api/requirements.txt
-pytest api/ -v
-
-# Servidor local
-uvicorn api.main:app --reload --env-file api/.env
-```
-
----
-
 ## Flujos n8n
 
 Importar en este orden desde `v4/n8n/`:
@@ -543,8 +596,6 @@ Variables de entorno en n8n:
 - `API_URL` — URL de Cloud Run (ej. `https://chatbot-odoo-xxx.run.app`)
 - `API_TOKEN` — el mismo que `API_TOKEN` del `.env`
 - `N8N_WEBHOOK_ENVIAR_URL` — URL del webhook del flujo 02
-
----
 
 ---
 
