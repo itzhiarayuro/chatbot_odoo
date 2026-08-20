@@ -42,7 +42,11 @@ def _lista(clave: str, defecto: str = "") -> list[str]:
 CATALOGO_PROVEEDORES: dict[str, dict[str, str]] = {
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
-        "modelo": "llama-3.3-70b-versatile",
+        # llama-3.3-70b-versatile fue retirado por Groq (404 confirmado en
+        # producción, todas las llamadas fallaban antes de rotar). gpt-oss-120b
+        # sí existe, soporta tool-calling y ya está probado (mismo modelo que
+        # usan groq_respaldo y cerebras).
+        "modelo": "openai/gpt-oss-120b",
         "env_key": "GROQ_API_KEY",
     },
     "nvidia": {
@@ -57,12 +61,16 @@ CATALOGO_PROVEEDORES: dict[str, dict[str, str]] = {
     },
     "openrouter": {
         "base_url": "https://openrouter.ai/api/v1",
-        "modelo": "meta-llama/llama-3.3-70b-instruct:free",
+        # OpenRouter retira modelos gratis con frecuencia — si este deja de
+        # funcionar, ver modelos ":free" vigentes en https://openrouter.ai/models
+        "modelo": "openai/gpt-oss-20b:free",
         "env_key": "OPENROUTER_API_KEY",
     },
     "cerebras": {
         "base_url": "https://api.cerebras.ai/v1",
-        "modelo": "llama-3.3-70b",
+        # llama-3.3-70b no existe en el catálogo de Cerebras (404 confirmado).
+        # gpt-oss-120b sí, y soporta tool-calling — verificado en producción.
+        "modelo": "gpt-oss-120b",
         "env_key": "CEREBRAS_API_KEY",
     },
 }
@@ -119,13 +127,43 @@ class Config:
 
     # --- negocio --------------------------------------------------------------
     negocio_nombre: str = field(
-        default_factory=lambda: _txt("NEGOCIO_NOMBRE", "Refaccionaria de Autopartes")
+        default_factory=lambda: _txt("NEGOCIO_NOMBRE", "La Tienda Del Repuesto")
     )
     negocio_nit: str = field(default_factory=lambda: _txt("NEGOCIO_NIT", "900.000.000-0"))
     negocio_direccion: str = field(
         default_factory=lambda: _txt("NEGOCIO_DIRECCION", "Cra 45 #12-30, Bogotá")
     )
     negocio_telefono: str = field(default_factory=lambda: _txt("NEGOCIO_TELEFONO", ""))
+    # Marcas que sí se venden. Si el cliente pide otra, el bot lo dice de una
+    # vez sin buscar a ciegas.
+    negocio_marcas: str = field(default_factory=lambda: _txt("NEGOCIO_MARCAS", ""))
+    # Sinónimos para que la búsqueda no falle cuando el cliente dice el producto
+    # distinto a como está escrito en el catálogo. Grupos separados por ";",
+    # términos por ",". Si la consulta toca cualquier término del grupo, se
+    # agregan los demás antes de buscar. El default está calibrado con el
+    # catálogo Hyundai/Kia (p.ej. "HD" en los nombres = Hyundai; las pastillas
+    # de freno están como "ANTIRUIDO ... PASTILLA", no "balata").
+    negocio_sinonimos: str = field(
+        default_factory=lambda: _txt(
+            "NEGOCIO_SINONIMOS",
+            "hyundai,hd;"
+            "balata,balatas,pastilla,pastillas,antiruido;"
+            "aceite,lubricante;"
+            "refrigerante,liquido,anticongelante,coolant;"
+            "amortiguador,amortiguadores,shock;"
+            "delantero,del,delantera,adelante;"
+            "trasero,tras,trasera,atras",
+        )
+    )
+    # Datos que el bot puede responder sin herramientas (evitan que invente o
+    # que dé vueltas). Todos vacíos por defecto = no se inyectan al prompt.
+    negocio_zona_entrega: str = field(default_factory=lambda: _txt("NEGOCIO_ZONA_ENTREGA", ""))
+    negocio_horario: str = field(default_factory=lambda: _txt("NEGOCIO_HORARIO", ""))
+    negocio_tiempo_entrega: str = field(default_factory=lambda: _txt("NEGOCIO_TIEMPO_ENTREGA", ""))
+    negocio_metodos_pago: str = field(default_factory=lambda: _txt("NEGOCIO_METODOS_PAGO", ""))
+    negocio_envio: str = field(default_factory=lambda: _txt("NEGOCIO_ENVIO", ""))
+    negocio_garantia: str = field(default_factory=lambda: _txt("NEGOCIO_GARANTIA", ""))
+    negocio_nota: str = field(default_factory=lambda: _txt("NEGOCIO_NOTA", ""))
     moneda: str = field(default_factory=lambda: _txt("MONEDA", "$"))
     iva_pct: float = field(default_factory=lambda: _num("IVA_PCT", 0))
     factura_leyenda: str = field(
