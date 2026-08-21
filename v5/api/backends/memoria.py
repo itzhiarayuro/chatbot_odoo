@@ -9,6 +9,7 @@ from __future__ import annotations
 from ..modelos import (
     Carrito,
     Cliente,
+    CondicionesComerciales,
     Consentimiento,
     Envio,
     EstadoCliente,
@@ -26,14 +27,30 @@ from .base import Backend
 # Catálogo semilla. Los cinco primeros son los de la hoja real; los otros dos
 # existen para que la búsqueda por "balatas" o "filtros" tenga más de un
 # resultado y se note que filtra de verdad.
+# Catálogo semilla con los datos de vehículo (marca/modelo/categoría/año) e
+# imagen que trae el catálogo mayorista real. En producción estos campos llegan
+# del Excel/Odoo del cliente; acá son representativos para que la búsqueda por
+# vehículo y las imágenes se puedan probar de punta a punta.
 CATALOGO_DEMO: list[dict] = [
-    {"default_code": "FIL-TOY-01", "name": "Filtro de aceite Toyota", "list_price": 85, "stock_real": 60},
-    {"default_code": "DOT4-1L", "name": "Líquido frenos DOT 4 1L", "list_price": 95, "stock_real": 80},
-    {"default_code": "BUJ-NGK-01", "name": "Bujía estándar NGK", "list_price": 45, "stock_real": 200},
-    {"default_code": "AMO-JT-TR", "name": "Amortiguador trasero Jetta", "list_price": 890, "stock_real": 12},
-    {"default_code": "BAL-NV-01", "name": "Balata delantera Nissan Versa", "list_price": 320, "stock_real": 45},
-    {"default_code": "BAL-NV-02", "name": "Balata trasera Nissan Versa", "list_price": 280, "stock_real": 30},
-    {"default_code": "FIL-AIR-01", "name": "Filtro de aire Chevrolet Spark", "list_price": 70, "stock_real": 25},
+    {"default_code": "FIL-TOY-01", "name": "Filtro de aceite Toyota", "list_price": 85, "stock_real": 60,
+     "marca": "Toyota", "modelo": "Corolla", "categoria": "Filtros", "anio_desde": 2014, "anio_hasta": 2020,
+     "imagen_url": "https://demo.latiendadelrepuesto.co/img/FIL-TOY-01.jpg"},
+    {"default_code": "DOT4-1L", "name": "Líquido frenos DOT 4 1L", "list_price": 95, "stock_real": 80,
+     "categoria": "Frenos", "imagen_url": "https://demo.latiendadelrepuesto.co/img/DOT4-1L.jpg"},
+    {"default_code": "BUJ-NGK-01", "name": "Bujía estándar NGK", "list_price": 45, "stock_real": 200,
+     "categoria": "Encendido", "imagen_url": "https://demo.latiendadelrepuesto.co/img/BUJ-NGK-01.jpg"},
+    {"default_code": "AMO-JT-TR", "name": "Amortiguador trasero Jetta", "list_price": 890, "stock_real": 12,
+     "marca": "Volkswagen", "modelo": "Jetta", "categoria": "Suspensión", "anio_desde": 2011, "anio_hasta": 2018,
+     "imagen_url": "https://demo.latiendadelrepuesto.co/img/AMO-JT-TR.jpg"},
+    {"default_code": "BAL-NV-01", "name": "Balata delantera Nissan Versa", "list_price": 320, "stock_real": 45,
+     "marca": "Nissan", "modelo": "Versa", "categoria": "Frenos", "anio_desde": 2012, "anio_hasta": 2019,
+     "imagen_url": "https://demo.latiendadelrepuesto.co/img/BAL-NV-01.jpg"},
+    {"default_code": "BAL-NV-02", "name": "Balata trasera Nissan Versa", "list_price": 280, "stock_real": 30,
+     "marca": "Nissan", "modelo": "Versa", "categoria": "Frenos", "anio_desde": 2012, "anio_hasta": 2019,
+     "imagen_url": "https://demo.latiendadelrepuesto.co/img/BAL-NV-02.jpg"},
+    {"default_code": "FIL-AIR-01", "name": "Filtro de aire Chevrolet Spark", "list_price": 70, "stock_real": 25,
+     "marca": "Chevrolet", "modelo": "Spark", "categoria": "Filtros", "anio_desde": 2010, "anio_hasta": 2017,
+     "imagen_url": "https://demo.latiendadelrepuesto.co/img/FIL-AIR-01.jpg"},
 ]
 
 
@@ -118,6 +135,17 @@ FICHAS_SEMILLA: list[dict] = [
 ]
 
 
+# Condiciones comerciales semilla: precio especial + bodega asignada por
+# cliente. En producción las ajusta un administrador; acá muestran el efecto.
+# - Carlos (crédito, Bogotá): 8% de descuento, despacha desde Bogotá.
+# - Lucía (crédito, Medellín): precio de lista, despacha desde Girardota/Medellín.
+# El resto no tiene fila → precio de lista + bodega por heurística de dirección.
+CONDICIONES_SEMILLA: list[dict] = [
+    {"id_cliente": "CLI-000001", "bodega_asignada": "BOG", "ajuste_precio_pct": -8.0},
+    {"id_cliente": "CLI-000002", "bodega_asignada": "MED", "ajuste_precio_pct": 0.0},
+]
+
+
 class BackendMemoria(Backend):
     nombre = "memoria"
 
@@ -136,6 +164,9 @@ class BackendMemoria(Backend):
         self._consentimientos: dict[str, Consentimiento] = {}
         self._perfiles: dict[str, PerfilCliente] = {}
         self._pagos_parciales: list[PagoParcial] = []
+        self._condiciones: dict[str, CondicionesComerciales] = {
+            c["id_cliente"]: CondicionesComerciales(**c) for c in CONDICIONES_SEMILLA
+        }
 
     # --- catálogo -------------------------------------------------------------
     def listar_productos(self) -> list[Producto]:
@@ -209,6 +240,9 @@ class BackendMemoria(Backend):
 
     def guardar_perfil(self, perfil: PerfilCliente) -> None:
         self._perfiles[perfil.id_cliente] = perfil.model_copy(deep=True)
+
+    def listar_condiciones(self) -> list[CondicionesComerciales]:
+        return [c.model_copy(deep=True) for c in self._condiciones.values()]
 
     def listar_pagos_parciales(self, pedido_id: str) -> list[PagoParcial]:
         return [p.model_copy(deep=True) for p in self._pagos_parciales if p.pedido_id == pedido_id]

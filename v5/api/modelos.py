@@ -32,6 +32,25 @@ class Producto(BaseModel):
     # Enlace a la foto del producto en Odoo (columna nueva del catálogo).
     # Vacío hasta que el cliente suba el inventario con imágenes.
     imagen_url: str = ""
+    # --- v5: búsqueda por vehículo (marca/modelo/categoría/año) ---------------
+    # Columnas del catálogo mayorista (50.000 referencias). Todas opcionales:
+    # el catálogo viejo sin estos datos sigue funcionando con la búsqueda por
+    # texto de siempre. `anio_desde`/`anio_hasta` = 0 significa "cualquier año".
+    marca: str = ""
+    modelo: str = ""
+    categoria: str = ""
+    anio_desde: int = 0
+    anio_hasta: int = 0
+
+    def aplica_para_anio(self, anio: int) -> bool:
+        """True si el producto sirve para ese año (o si no declara rango)."""
+        if not anio:
+            return True
+        desde = self.anio_desde or 0
+        hasta = self.anio_hasta or 9999
+        if not self.anio_desde and not self.anio_hasta:
+            return True
+        return desde <= anio <= hasta
 
 
 class LineaPedido(BaseModel):
@@ -244,14 +263,18 @@ class Pedido(BaseModel):
 
     @property
     def subtotal(self) -> float:
+        """Solo los productos, sin flete."""
         return redondear(sum(l.subtotal for l in self.lineas))
 
     def total_con_iva(self, iva_pct: float) -> float:
-        return redondear(self.subtotal * (1 + iva_pct / 100))
+        # El flete no lleva IVA acá (se asume tarifa ya final del transportador);
+        # el IVA aplica sobre los productos.
+        return redondear(self.subtotal * (1 + iva_pct / 100) + self.flete)
 
     @property
     def total(self) -> float:
-        return self.subtotal
+        """Lo que el cliente debe pagar: productos + flete."""
+        return redondear(self.subtotal + self.flete)
 
     @property
     def saldo_pendiente(self) -> float:

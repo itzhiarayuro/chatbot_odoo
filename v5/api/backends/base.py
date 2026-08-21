@@ -12,6 +12,7 @@ from abc import ABC, abstractmethod
 from ..modelos import (
     Carrito,
     Cliente,
+    CondicionesComerciales,
     Consentimiento,
     Envio,
     FichaCliente,
@@ -116,6 +117,20 @@ class Backend(ABC):
 
     def guardar_perfil(self, perfil: PerfilCliente) -> None:
         raise NotImplementedError
+
+    # --- condiciones comerciales (precio especial + bodega por cliente) --------
+    def listar_condiciones(self) -> list[CondicionesComerciales]:
+        """Por defecto ninguna: todos pagan precio de lista y se asigna bodega
+        por dirección. Los backends que sí las guardan sobreescriben esto."""
+        return []
+
+    def obtener_condiciones(self, id_cliente: str) -> CondicionesComerciales | None:
+        if not id_cliente:
+            return None
+        for c in self.listar_condiciones():
+            if c.id_cliente == id_cliente:
+                return c
+        return None
 
     # --- pagos parciales (Fase 7) -----------------------------------------------
     def listar_pagos_parciales(self, pedido_id: str) -> list[PagoParcial]:
