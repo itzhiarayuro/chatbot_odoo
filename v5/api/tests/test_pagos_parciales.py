@@ -84,3 +84,19 @@ def test_webhook_duplicado_no_suma_dos_veces():
 
     actualizado = backend.obtener_pedido("PED-WEB-1")
     assert actualizado.total_pagado_confirmado == 100_000  # no 200_000
+
+
+def test_sobrepago_procesa_pero_marca_excedente():
+    """Un abono mayor al total cierra el pedido (queda cubierto) pero el
+    excedente no se traga en silencio: el pedido queda FACTURADO y el saldo
+    pendiente es 0 (no negativo)."""
+    pedido = _pedido_de()  # total = 400_000
+    client, backend = _cliente_de_prueba(pedido)
+
+    # Paga 500_000 de una: 100_000 de más.
+    r = client.post("/pagos/webhook", json=_evento_wompi("PED-WEB-1", 50_000_000, "tx-over"))
+    assert r.json()["completo"] is True
+    actualizado = backend.obtener_pedido("PED-WEB-1")
+    assert actualizado.estado == EstadoPedido.FACTURADO
+    assert actualizado.saldo_pendiente == 0  # nunca negativo
+    assert actualizado.total_pagado_confirmado == 500_000

@@ -13,6 +13,7 @@ Todos los endpoints que n8n y Cloud Scheduler pueden llamar:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -32,7 +33,9 @@ from .herramientas.registro import Contexto
 from .ia.agente import Agente, MemoriaConversaciones
 from .ia.persona import construir_sistema
 from .ia.rotador import Rotador
-from .modelos import Carrito, Cliente, EstadoPedido, Mensaje, PagoParcial, Producto, ahora
+from .modelos import (
+    Carrito, Cliente, EstadoPedido, Mensaje, PagoParcial, Producto, ahora, redondear,
+)
 from .pagos.wompi import validar_evento
 from .panel import PANEL_HTML
 
@@ -83,6 +86,13 @@ async def _ciclo_de_vida(_app: FastAPI):
     _memoria = MemoriaConversaciones(turnos_max=_config.ia_turnos_memoria)
     herramientas = todas_las_herramientas()
     _agente = Agente(rotador, herramientas, _memoria, _config)
+
+    if not _config.api_token and not _config.modo_simulado:
+        log.error(
+            "API_TOKEN no está configurado en un despliegue real — los endpoints "
+            "sensibles (incluido /pagos/aprobar) rechazarán las llamadas hasta "
+            "que se defina. Configúralo como variable de entorno."
+        )
 
     if _config.n8n_notificar_url:
         _notificador = Notificador(_config.n8n_notificar_url)
@@ -179,9 +189,19 @@ class SalidaChat(BaseModel):
 
 
 def _verificar_token(x_api_key: str | None) -> None:
+    # Sin token configurado la API queda abierta. Es cómodo para pruebas
+    # locales, pero en un despliegue real significaría que cualquiera puede,
+    # p.ej., aprobar pagos (`/pagos/aprobar`). Por eso, si NO estamos en modo
+    # simulado y falta el token, se rechaza en vez de dejar pasar: fallar
+    # cerrado, no abierto. El arranque además avisa (ver `_ciclo_de_vida`).
     if not _config.api_token:
-        return
-    if x_api_key != _config.api_token:
+        if _config.modo_simulado:
+            return
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="API sin token configurado")
+    # Comparación en tiempo constante: no filtrar el token por diferencias de
+    # tiempo de respuesta.
+    if not hmac.compare_digest(x_api_key or "", _config.api_token):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Token inválido")
 
@@ -251,12 +271,12 @@ async def chat(
     cliente = identificar(backend, cliente)
 
     # Fase 2: Tipo de cliente (crédito/contado) + validación NIT
-    salida = _bloqueado(gate_tipo(backend, cliente, body.texto or ""))
+    salida = _bloqueado(gate_tipo(backend, cliente, body.texto or "", _config))
     if salida:
         return salida
 
     # Validación NIT (solo si está en etapa TIPO esperando NIT)
-    salida = _bloqueado(gate_nit(backend, cliente, body.texto or ""))
+    salida = _bloqueado(gate_nit(backend, cliente, body.texto or "", _config))
     if salida:
         return salida
 
@@ -292,7 +312,16 @@ async def chat(
         await _notificador.enviar_todos(contexto.avisos)
 
     # Si vino una foto y hay pedido pendiente, procesarla como comprobante.
-    if body.imagen_b64 and not resultado.pedir_telefono and telefono:
+    # PERO: con PAGO=wompi la verdad del pago es el webhook firmado del banco,
+    # no una foto. Auto-validar una foto acá sería un bypass total del cobro
+    # (cualquier imagen aprobaría el pedido). Con wompi, la foto se ignora
+    # para efectos de pago.
+    if (
+        body.imagen_b64
+        and _config.pago != "wompi"
+        and not resultado.pedir_telefono
+        and telefono
+    ):
         pedido = pedido_pendiente_de_pago(backend, telefono)
         if pedido:
             _, mensajes_pago = await procesar_pago(
@@ -422,6 +451,38 @@ async def pagos_webhook(request: Request):
             "ok": True, "procesado": True, "pedido_id": pedido.pedido_id,
             "completo": False, "saldo_pendiente": pedido.saldo_pendiente,
         }
+
+    # Sobrepago: el cliente pagó MÁS que el total. Se procesa el pedido igual
+    # (ya está cubierto), pero el excedente NO se ignora en silencio: se avisa
+    # al cliente y se marca para que Cartera lo reintegre o lo deje a favor.
+    excedente = redondear(total_confirmado - pedido.total)
+    if excedente > 0.01:
+        avisos = [
+            Mensaje(
+                canal=pedido.canal, destino=pedido.destino, tipo="texto",
+                texto=(
+                    f"Recibí {_config.moneda}{total_confirmado:g} por el pedido "
+                    f"{pedido.pedido_id}, que suma {_config.moneda}{excedente:g} de más. "
+                    f"Nuestra área de Cartera ({_config.cartera_telefono}) lo contacta "
+                    "para reintegrarle el excedente o dejarlo a favor."
+                ),
+            )
+        ]
+        if _config.vendedor_destino:
+            avisos.append(
+                Mensaje(
+                    canal=_config.vendedor_canal or pedido.canal,
+                    destino=_config.vendedor_destino, tipo="texto",
+                    texto=(
+                        f"⚠️ SOBREPAGO en pedido {pedido.pedido_id}: pagó "
+                        f"{_config.moneda}{total_confirmado:g} sobre un total de "
+                        f"{_config.moneda}{pedido.total:g} "
+                        f"(+{_config.moneda}{excedente:g}). Conciliar con Cartera."
+                    ),
+                )
+            )
+        if _notificador:
+            await _notificador.enviar_todos(avisos)
 
     _, mensajes = await procesar_pago(
         _config, backend, pedido,
