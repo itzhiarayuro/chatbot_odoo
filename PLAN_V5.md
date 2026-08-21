@@ -11,6 +11,19 @@ WhatsApp que debe pasar antes de darla por hecha.
 
 ## ESTADO ACTUAL (actualizado 2026-08-21) — leer esto primero
 
+**Revisión + deploy 2026-08-21 (noche):** se corrieron las dos revisiones antes
+de desplegar. `/code-review` (7 hallazgos) y una revisión de seguridad enfocada
+en el flujo de pagos/auth. Se arreglaron y commitearon:
+- Bypass de foto de pago (con `PAGO=wompi` la única fuente de verdad es el webhook firmado).
+- Webhook Wompi falla-cerrado si falta el secreto de eventos.
+- Bucle infinito de NIT: salida a contado tras 3 intentos.
+- Abono varado al expirar reserva → aviso a cliente + Cartera (conciliación manual).
+- OTP 2FA en claro en logs → solo en `MODO_SIMULADO`.
+- Auth falla-cerrado sin `API_TOKEN` en despliegue real + comparación en tiempo constante.
+- Sobrepago en webhook → se procesa el pedido pero el excedente se avisa a Cartera.
+Deploy: revisión `chatbot-odoo-v5-00006`, 98 tests en verde, `/health` OK, `/chat`
+pide Habeas Data con el token y responde 401 sin él. **v4 (`4.0.0`) intacto.**
+
 **Hecho y verificado en producción** (nada más de las Fases 1-9 está construido —
 esto es únicamente scaffolding + una porción de la Fase 7):
 
