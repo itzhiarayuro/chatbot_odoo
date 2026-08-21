@@ -14,9 +14,12 @@ from urllib.parse import quote_plus
 
 from pydantic import BaseModel, Field
 
+from datetime import timedelta
+
 from ..documentos import comprobante_pedido, cotizacion
 from ..modelos import EstadoPedido, LineaPedido, Mensaje, Pedido, ahora
 from ..pagos.wompi import generar_link
+from ..seguridad.otp import enviar_codigo, expira_en, generar_codigo
 from .catalogo import buscar_uno, productos_disponibles
 from .registro import Contexto, Herramienta
 
@@ -121,7 +124,20 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         lineas=lineas,
         estado=EstadoPedido.PENDIENTE_PAGO,
         creado_en=ahora(),
+        # Fase 7: la reserva vence si no completa el pago a tiempo — el stock
+        # se libera solo (EXPIRADO no cuenta en ESTADOS_QUE_RESERVAN).
+        reserva_expira_en=ahora() + timedelta(hours=config.reserva_ttl_horas),
     )
+
+    # Fase 6: 2FA por correo, solo si el cliente ya tiene correo en la ficha.
+    # Sin correo no se inventa el requisito — no bloquea al que aún no lo dio.
+    codigo_2fa = ""
+    if ctx.cliente.correo:
+        codigo_2fa = generar_codigo()
+        pedido.dosfa_codigo = codigo_2fa
+        pedido.dosfa_expira_en = expira_en(config)
+        enviar_codigo(config, ctx.cliente.correo, codigo_2fa, numero)
+
     ctx.backend.guardar_pedido(pedido)
 
     # El carrito ya se convirtió en pedido: se vacía para que no se pida doble.
@@ -145,6 +161,12 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
             f"Comprobante del pedido {numero} — Total {config.moneda}{pedido.total:g}.\n"
             f"Para pagar: {config.datos_pago}\n"
             "Cuando pague, mándeme la foto del comprobante por acá."
+        )
+    if codigo_2fa:
+        texto_pago += (
+            f"\n\nAdemás le llegó un código de verificación a su correo "
+            f"({ctx.cliente.correo}). Escríbamelo por acá cuando lo tenga; sin "
+            "eso no puedo despachar el pedido."
         )
 
     salientes = [

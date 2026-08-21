@@ -154,7 +154,9 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
             )
         return pedido, mensajes
 
-    # --- aprobado: factura y despacho -------------------------------------
+    # --- aprobado: factura, y despacho solo si el 2FA (cuando aplica) ya
+    # está verificado. Invariante de la Fase 6/7: no se libera a logística
+    # sin (pago 100% ∧ 2FA verificado).
     pedido.estado = EstadoPedido.PAGADO
     pedido.pago_validado_en = ahora()
 
@@ -178,7 +180,43 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
         )
     )
 
-    # La orden de despacho arranca de inmediato, como pediste.
+    if pedido.requiere_2fa and not pedido.dosfa_verificado:
+        mensajes.append(
+            Mensaje(
+                canal=pedido.canal,
+                destino=pedido.destino,
+                tipo="texto",
+                texto=(
+                    "Antes de despachar necesito el código que le llegó a su "
+                    "correo. Envíemelo por acá cuando lo tenga."
+                ),
+            )
+        )
+    else:
+        mensajes.extend(iniciar_despacho(config, backend, pedido))
+
+    if config.vendedor_destino:
+        estado_txt = "ya salió a ruta" if pedido.despachado else "falta 2FA para despachar"
+        mensajes.append(
+            Mensaje(
+                canal=config.vendedor_canal or pedido.canal,
+                destino=config.vendedor_destino,
+                tipo="texto",
+                texto=(
+                    f"✅ Pedido {pedido.pedido_id} pagado y facturado ({numero}). "
+                    f"{pedido.cliente} — {config.moneda}{pedido.total:g}, {estado_txt}."
+                ),
+            )
+        )
+
+    return pedido, mensajes
+
+
+def iniciar_despacho(config: Config, backend: Backend, pedido: Pedido) -> list[Mensaje]:
+    """Crea y avanza el envío simulado. Separado de `procesar_pago` porque la
+    Fase 6 lo gatea al 2FA: el pago no basta para liberar el pedido a
+    logística, también hace falta el código verificado (o que no aplique)."""
+    mensajes: list[Mensaje] = []
     if config.logistica == "simulada":
         envio = simulador.crear_para(pedido, config)
         backend.guardar_envio(envio)
@@ -189,21 +227,48 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
                 Mensaje(canal=pedido.canal, destino=pedido.destino,
                         tipo="texto", texto=aviso)
             )
+    pedido.despachado = True
+    backend.guardar_pedido(pedido)
+    return mensajes
 
-    if config.vendedor_destino:
-        mensajes.append(
-            Mensaje(
-                canal=config.vendedor_canal or pedido.canal,
-                destino=config.vendedor_destino,
-                tipo="texto",
-                texto=(
-                    f"✅ Pedido {pedido.pedido_id} pagado y facturado ({numero}). "
-                    f"{pedido.cliente} — {config.moneda}{pedido.total:g}. Ya salió a ruta."
-                ),
-            )
+
+# --- tick de reservas (Fase 7) -------------------------------------------------
+
+
+def tick_reservas(config: Config, backend: Backend) -> list[Mensaje]:
+    """Libera pedidos cuya reserva venció sin completar el pago.
+
+    Al pasar el pedido a EXPIRADO deja de contar en ESTADOS_QUE_RESERVAN, así
+    que `productos_disponibles()` libera el stock solo, sin tocar el
+    catálogo. El abono que ya hubiera quedado (si hay) NO se auto-aplica a
+    otro pedido — queda en revisión manual.
+    """
+    mensajes: list[Mensaje] = []
+    ahora_ts = ahora()
+    for pedido in backend.listar_pedidos():
+        if pedido.estado not in (EstadoPedido.PENDIENTE_PAGO, EstadoPedido.PAGO_EN_REVISION):
+            continue
+        if not pedido.reserva_expira_en or pedido.reserva_expira_en > ahora_ts:
+            continue
+        pedido.estado = EstadoPedido.EXPIRADO
+        backend.guardar_pedido(pedido)
+        texto = (
+            f"Su pedido {pedido.pedido_id} venció sin completar el pago y liberamos "
+            "el apartado. Si todavía lo necesita, escríbame y le armo uno nuevo."
         )
-
-    return pedido, mensajes
+        mensajes.append(
+            Mensaje(canal=pedido.canal, destino=pedido.destino, tipo="texto", texto=texto)
+        )
+        if config.vendedor_destino:
+            mensajes.append(
+                Mensaje(
+                    canal=config.vendedor_canal or pedido.canal,
+                    destino=config.vendedor_destino,
+                    tipo="texto",
+                    texto=f"⏱️ Pedido {pedido.pedido_id} expiró sin pago completo. Stock liberado.",
+                )
+            )
+    return mensajes
 
 
 # --- tick de logística --------------------------------------------------------

@@ -97,17 +97,20 @@ Usa registrar_cliente cuando te dé los datos. Confirma que ya autorizó datos.
 FLUJO_VENTA = """\
 EL CICLO DE UNA VENTA
 1. El cliente arma su pedido y tú lo guardas en el carrito apenas diga que quiere algo.
-2. Cuando confirma, usas registrar_pedido. Eso le manda el comprobante en PDF con \
-los datos de pago.
-3. El cliente paga y manda la foto del comprobante por el chat. El sistema la procesa \
-solo; tú no haces nada.
-4. Cuando el pago queda validado, se le manda la factura y el pedido sale a ruta.
-5. Mientras va en camino, si pregunta, usas consultar_envio y le dices dónde va y \
+2. Cuando confirma, usas registrar_pedido. Eso le manda el comprobante o el link de pago.
+3. Si el cliente tiene correo registrado, también le llega un código de 6 dígitos. \
+Cuando te lo escriba (aunque sea suelto, sin que tú lo pidas), usa \
+verificar_codigo_2fa. Sin ese código el pedido no se despacha, aunque ya esté pagado.
+4. El cliente paga (foto del comprobante, o el link de Wompi según el modo activo). \
+El sistema lo procesa solo; tú no haces nada, solo avisas cuando de verdad quede confirmado.
+5. Cuando el pago queda validado Y el código verificado, se le manda la factura y el \
+pedido sale a ruta. Si falta el código, dile que aún necesitas la verificación.
+6. Mientras va en camino, si pregunta, usas consultar_envio y le dices dónde va y \
 cuánto falta.
 Si pregunta por un pedido anterior (qué incluía, en qué estado va), usa \
 consultar_pedido y responde con el detalle real que te devuelva, nunca digas \
 "en breve le confirmo": la herramienta responde al instante.
-6. Cuando llegue, el sistema le pregunta si lo recibió. Si dice que no, le pides \
+7. Cuando llegue, el sistema le pregunta si lo recibió. Si dice que no, le pides \
 disculpas y avisas que un asesor lo llama.
 """
 

@@ -6,7 +6,21 @@ para que los tests no dependan de Google ni de Odoo.
 
 from __future__ import annotations
 
-from ..modelos import Carrito, Cliente, Envio, LineaPedido, Pedido, Producto, ahora
+from ..modelos import (
+    Carrito,
+    Cliente,
+    Consentimiento,
+    Envio,
+    EstadoCliente,
+    FichaCliente,
+    LineaPedido,
+    PagoParcial,
+    Pedido,
+    PerfilCliente,
+    Producto,
+    TipoCliente,
+    ahora,
+)
 from .base import Backend
 
 # Catálogo semilla. Los cinco primeros son los de la hoja real; los otros dos
@@ -23,6 +37,87 @@ CATALOGO_DEMO: list[dict] = [
 ]
 
 
+# Semilla Fase 1 — 2 crédito (1 activo, 1 bloqueado) + 3 contado.
+# Correos placeholder: el usuario debe reemplazarlos por Gmail reales (Fase 6).
+FICHAS_SEMILLA: list[dict] = [
+    {
+        "id_cliente": "CLI-000001",
+        "nombre": "Carlos Mendoza",
+        "celular": "3105551001",
+        "nit": "900123456",
+        "tipo": TipoCliente.CREDITO,
+        "estado": EstadoCliente.ACTIVO,
+        "saldo_deuda": 0,
+        "correo": "carlos.mendoza.demo@gmail.com",
+        "direccion": "Cra 15 #85-20, Bogotá",
+        "ciudad": "Bogotá",
+        "placa": "ABC123",
+        "ref_ultimo_pedido": "PED-000088",
+        "cupo_credito": 5_000_000,
+    },
+    {
+        "id_cliente": "CLI-000002",
+        "nombre": "Lucía Restrepo",
+        "celular": "3105551002",
+        "nit": "901987654",
+        "tipo": TipoCliente.CREDITO,
+        "estado": EstadoCliente.BLOQUEADO,
+        "saldo_deuda": 2_800_000,
+        "correo": "lucia.restrepo.demo@gmail.com",
+        "direccion": "Cl 10 #43-12, Medellín",
+        "ciudad": "Medellín",
+        "placa": "XYZ789",
+        "ref_ultimo_pedido": "PED-000041",
+        "cupo_credito": 3_000_000,
+    },
+    {
+        "id_cliente": "CLI-000003",
+        "nombre": "Andrés Quintero",
+        "celular": "3105551003",
+        "nit": "800111222",
+        "tipo": TipoCliente.CONTADO,
+        "estado": EstadoCliente.ACTIVO,
+        "saldo_deuda": 0,
+        "correo": "andres.quintero.demo@gmail.com",
+        "direccion": "Av 6N #23-40, Cali",
+        "ciudad": "Cali",
+        "placa": "CAL456",
+        "ref_ultimo_pedido": "PED-000012",
+        "cupo_credito": 0,
+    },
+    {
+        "id_cliente": "CLI-000004",
+        "nombre": "María Fernanda Hoyos",
+        "celular": "3105551004",
+        "nit": "521234567",
+        "tipo": TipoCliente.CONTADO,
+        "estado": EstadoCliente.ACTIVO,
+        "saldo_deuda": 0,
+        "correo": "maria.hoyos.demo@gmail.com",
+        "direccion": "Cra 50 #72-18, Barranquilla",
+        "ciudad": "Barranquilla",
+        "placa": "BAQ221",
+        "ref_ultimo_pedido": "",
+        "cupo_credito": 0,
+    },
+    {
+        "id_cliente": "CLI-000005",
+        "nombre": "Jorge Eliecer Páez",
+        "celular": "3105551005",
+        "nit": "791112223",
+        "tipo": TipoCliente.CONTADO,
+        "estado": EstadoCliente.ACTIVO,
+        "saldo_deuda": 0,
+        "correo": "jorge.paez.demo@gmail.com",
+        "direccion": "Cl 5 #12-08, Bucaramanga",
+        "ciudad": "Bucaramanga",
+        "placa": "BGA330",
+        "ref_ultimo_pedido": "PED-000003",
+        "cupo_credito": 0,
+    },
+]
+
+
 class BackendMemoria(Backend):
     nombre = "memoria"
 
@@ -35,6 +130,12 @@ class BackendMemoria(Backend):
         self._carritos_fecha: dict[str, object] = {}
         self._pedidos: dict[str, Pedido] = {}
         self._envios: dict[str, Envio] = {}
+        self._fichas: dict[str, FichaCliente] = {
+            f["id_cliente"]: FichaCliente(**f) for f in FICHAS_SEMILLA
+        }
+        self._consentimientos: dict[str, Consentimiento] = {}
+        self._perfiles: dict[str, PerfilCliente] = {}
+        self._pagos_parciales: list[PagoParcial] = []
 
     # --- catálogo -------------------------------------------------------------
     def listar_productos(self) -> list[Producto]:
@@ -86,3 +187,36 @@ class BackendMemoria(Backend):
 
     def guardar_envio(self, envio: Envio) -> None:
         self._envios[envio.pedido_id] = envio.model_copy(deep=True)
+
+    # --- fichas / consentimiento / perfil ------------------------------------
+    def listar_fichas(self) -> list[FichaCliente]:
+        return [f.model_copy(deep=True) for f in self._fichas.values()]
+
+    def guardar_ficha(self, ficha: FichaCliente) -> None:
+        if not ficha.id_cliente:
+            ficha.id_cliente = self.siguiente_id_cliente()
+        self._fichas[ficha.id_cliente] = ficha.model_copy(deep=True)
+
+    def listar_consentimientos(self) -> list[Consentimiento]:
+        return [c.model_copy(deep=True) for c in self._consentimientos.values()]
+
+    def guardar_consentimiento(self, registro: Consentimiento) -> None:
+        clave = f"{registro.canal}:{registro.destino}"
+        self._consentimientos[clave] = registro.model_copy(deep=True)
+
+    def listar_perfiles(self) -> list[PerfilCliente]:
+        return [p.model_copy(deep=True) for p in self._perfiles.values()]
+
+    def guardar_perfil(self, perfil: PerfilCliente) -> None:
+        self._perfiles[perfil.id_cliente] = perfil.model_copy(deep=True)
+
+    def listar_pagos_parciales(self, pedido_id: str) -> list[PagoParcial]:
+        return [p.model_copy(deep=True) for p in self._pagos_parciales if p.pedido_id == pedido_id]
+
+    def guardar_pago_parcial(self, registro: PagoParcial) -> None:
+        # Idempotencia: un evento_id repetido (reintento de webhook) no se suma dos veces.
+        if registro.evento_id and any(
+            p.evento_id == registro.evento_id for p in self._pagos_parciales
+        ):
+            return
+        self._pagos_parciales.append(registro.model_copy(deep=True))

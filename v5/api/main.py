@@ -3,7 +3,9 @@
 Todos los endpoints que n8n y Cloud Scheduler pueden llamar:
   POST /chat                  mensaje entrante de cualquier canal
   POST /pagos/comprobante     foto del pago (base64) + pedido_id opcional
+  POST /pagos/webhook         confirmación firmada de Wompi (pagos parciales)
   POST /logistica/tick        avanza todos los envíos vivos (idempotente)
+  POST /reservas/tick         libera pedidos cuya reserva venció sin pago
   POST /stock/sync            n8n avisa que el stock cambió en Odoo
   GET  /health                Cloud Run / balanceador lo sondea cada 30 s
 """
@@ -21,7 +23,7 @@ from pydantic import BaseModel, Field
 
 from .backends import construir_backend, obtener_backend
 from .canales.notificador import Notificador
-from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica
+from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica, tick_reservas
 from .config import Config
 from .flujo import gate_consentimiento, gate_kyc, gate_nit, gate_tipo, identificar
 from .herramientas import todas as todas_las_herramientas
@@ -30,7 +32,7 @@ from .herramientas.registro import Contexto
 from .ia.agente import Agente, MemoriaConversaciones
 from .ia.persona import construir_sistema
 from .ia.rotador import Rotador
-from .modelos import Carrito, Cliente, EstadoPedido, Mensaje, Producto, ahora
+from .modelos import Carrito, Cliente, EstadoPedido, Mensaje, PagoParcial, Producto, ahora
 from .pagos.wompi import validar_evento
 from .panel import PANEL_HTML
 
@@ -379,6 +381,48 @@ async def pagos_webhook(request: Request):
         # Reintento de Wompi sobre un pago que ya procesamos: no duplicar factura/despacho.
         return {"ok": True, "procesado": False, "detalle": "ya estaba pagado"}
 
+    if pedido.estado == EstadoPedido.EXPIRADO:
+        # La reserva venció antes de completar el pago; este abono no se
+        # aplica solo — queda para que un humano lo revise manualmente.
+        log.warning("Pago de Wompi llegó para el pedido %s ya EXPIRADO", pedido.pedido_id)
+        return {"ok": True, "procesado": False, "detalle": "pedido expirado, revisar manualmente"}
+
+    # Fase 7: acumular. El monto de ESTE evento se suma a lo ya confirmado
+    # para este pedido; solo se libera (factura + despacho) cuando la suma
+    # alcanza el total. evento_id garantiza que un reintento del webhook no
+    # sume el mismo abono dos veces.
+    monto_evento = evento.monto_centavos / 100
+    registro = PagoParcial(
+        pedido_id=pedido.pedido_id,
+        referencia=evento.referencia,
+        monto=monto_evento,
+        fuente="wompi",
+        evento_id=evento.transaccion_id,
+    )
+    backend.guardar_pago_parcial(registro)
+
+    total_confirmado = sum(p.monto for p in backend.listar_pagos_parciales(pedido.pedido_id))
+    pedido.total_pagado_confirmado = total_confirmado
+    backend.guardar_pedido(pedido)
+
+    if pedido.saldo_pendiente > 0.01:
+        mensajes = [
+            Mensaje(
+                canal=pedido.canal, destino=pedido.destino, tipo="texto",
+                texto=(
+                    f"Recibí un abono de {_config.moneda}{monto_evento:g} para el pedido "
+                    f"{pedido.pedido_id}. Le falta {_config.moneda}{pedido.saldo_pendiente:g} "
+                    "para completar el pago."
+                ),
+            )
+        ]
+        if _notificador:
+            await _notificador.enviar_todos(mensajes)
+        return {
+            "ok": True, "procesado": True, "pedido_id": pedido.pedido_id,
+            "completo": False, "saldo_pendiente": pedido.saldo_pendiente,
+        }
+
     _, mensajes = await procesar_pago(
         _config, backend, pedido,
         referencia=evento.transaccion_id,
@@ -387,7 +431,7 @@ async def pagos_webhook(request: Request):
     if _notificador:
         await _notificador.enviar_todos(mensajes)
 
-    return {"ok": True, "procesado": True, "pedido_id": pedido.pedido_id}
+    return {"ok": True, "procesado": True, "pedido_id": pedido.pedido_id, "completo": True}
 
 
 # ---------------------------------------------------------------------------
@@ -492,6 +536,30 @@ async def logistica_tick(
     if _notificador and mensajes:
         enviados = await _notificador.enviar_todos(mensajes)
         log.info("tick logística: %d avisos, %d enviados", len(mensajes), enviados)
+
+    return {"ok": True, "avisos": len(mensajes)}
+
+
+# ---------------------------------------------------------------------------
+# /reservas/tick — libera pedidos cuya reserva venció sin pago (Fase 7)
+# ---------------------------------------------------------------------------
+
+
+@app.post("/reservas/tick", tags=["logística"])
+async def reservas_tick(
+    _body: dict | None = None,
+    x_api_key: str | None = Header(default=None),
+):
+    """Cloud Scheduler lo llama cada pocos minutos. Idempotente: un pedido ya
+    EXPIRADO no se vuelve a tocar."""
+    _verificar_token(x_api_key)
+
+    backend = obtener_backend()
+    mensajes = tick_reservas(_config, backend)
+
+    if _notificador and mensajes:
+        enviados = await _notificador.enviar_todos(mensajes)
+        log.info("tick reservas: %d avisos, %d enviados", len(mensajes), enviados)
 
     return {"ok": True, "avisos": len(mensajes)}
 

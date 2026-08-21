@@ -215,6 +215,18 @@ class Config:
         )
     )
 
+    # --- 2FA por correo (Fase 6) ------------------------------------------------
+    # Gmail gratis (SMTP + app-password), no SMS de pago. Si no hay
+    # credenciales, el código queda en el log y el flujo sigue sin bloquear
+    # la demo — pero un pedido con correo en ficha SÍ exige el código.
+    gmail_usuario: str = field(default_factory=lambda: _txt("GMAIL_USUARIO", ""))
+    gmail_app_password: str = field(default_factory=lambda: _txt("GMAIL_APP_PASSWORD", ""))
+    otp_ttl_minutos: float = field(default_factory=lambda: _num("OTP_TTL_MINUTOS", 5))
+    otp_max_intentos: int = field(default_factory=lambda: int(_num("OTP_MAX_INTENTOS", 3)))
+
+    # --- reservas con vencimiento (Fase 7) -------------------------------------
+    reserva_ttl_horas: float = field(default_factory=lambda: _num("RESERVA_TTL_HORAS", 24))
+
     # --- logística de demo ----------------------------------------------------
     demo_minutos_entrega: float = field(
         default_factory=lambda: _num("DEMO_MINUTOS_ENTREGA", 10)

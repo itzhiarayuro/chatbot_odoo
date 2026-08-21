@@ -6,9 +6,20 @@ mañana, con `BACKEND=odoo`, hay un Odoo de pago. Ningún otro archivo cambia.
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 
-from ..modelos import Carrito, Cliente, Envio, Pedido, Producto
+from ..modelos import (
+    Carrito,
+    Cliente,
+    Consentimiento,
+    Envio,
+    FichaCliente,
+    PagoParcial,
+    Pedido,
+    PerfilCliente,
+    Producto,
+)
 
 
 class Backend(ABC):
@@ -53,6 +64,65 @@ class Backend(ABC):
             if c.chat_id == chat_id and c.canal == canal:
                 return c
         return None
+
+    # --- fichas de seguridad / consentimiento / perfil (v5) -------------------
+    def listar_fichas(self) -> list[FichaCliente]:
+        return []
+
+    def guardar_ficha(self, ficha: FichaCliente) -> None:
+        raise NotImplementedError
+
+    def obtener_ficha_por_celular(self, celular: str) -> FichaCliente | None:
+        celular = re.sub(r"\D", "", celular or "")
+        if not celular:
+            return None
+        for f in self.listar_fichas():
+            if re.sub(r"\D", "", f.celular) == celular:
+                return f
+        return None
+
+    def obtener_ficha_por_nombre(self, nombre: str) -> FichaCliente | None:
+        from difflib import SequenceMatcher
+
+        objetivo = (nombre or "").strip().lower()
+        if not objetivo:
+            return None
+        mejor: FichaCliente | None = None
+        puntaje = 0.0
+        for f in self.listar_fichas():
+            cand = (f.nombre or "").strip().lower()
+            if not cand:
+                continue
+            if objetivo in cand or cand in objetivo:
+                return f
+            p = SequenceMatcher(None, objetivo, cand).ratio()
+            if p > puntaje:
+                puntaje, mejor = p, f
+        return mejor if puntaje >= 0.72 else None
+
+    def siguiente_id_cliente(self) -> str:
+        return self.siguiente_consecutivo(
+            "CLI", [f.id_cliente for f in self.listar_fichas()]
+        )
+
+    def listar_consentimientos(self) -> list[Consentimiento]:
+        return []
+
+    def guardar_consentimiento(self, registro: Consentimiento) -> None:
+        raise NotImplementedError
+
+    def listar_perfiles(self) -> list[PerfilCliente]:
+        return []
+
+    def guardar_perfil(self, perfil: PerfilCliente) -> None:
+        raise NotImplementedError
+
+    # --- pagos parciales (Fase 7) -----------------------------------------------
+    def listar_pagos_parciales(self, pedido_id: str) -> list[PagoParcial]:
+        return []
+
+    def guardar_pago_parcial(self, registro: PagoParcial) -> None:
+        raise NotImplementedError
 
     # --- carrito --------------------------------------------------------------
     @abstractmethod

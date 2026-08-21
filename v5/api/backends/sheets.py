@@ -24,12 +24,18 @@ from datetime import datetime
 from ..modelos import (
     Carrito,
     Cliente,
+    Consentimiento,
     Envio,
+    EstadoCliente,
     EstadoEnvio,
     EstadoPedido,
+    FichaCliente,
     LineaPedido,
+    PagoParcial,
     Pedido,
+    PerfilCliente,
     Producto,
+    TipoCliente,
     ahora,
 )
 from .base import Backend
@@ -56,6 +62,20 @@ CABECERAS: dict[str, list[str]] = {
         "pedido_id", "telefono", "canal", "destino", "estado", "direccion_destino",
         "transportadora", "numero_guia", "creado_en", "eta_at",
         "estado_notificado", "confirmado_en", "nota",
+    ],
+    # v5 — el backend NO crea estas pestañas; hay que armarlas a mano
+    # (misma trampa que Stock_Real). Encabezados exactos:
+    "Clientes_Seguridad": [
+        "id_cliente", "nombre", "celular", "nit", "tipo", "estado",
+        "saldo_deuda", "correo", "direccion", "ciudad", "placa",
+        "ref_ultimo_pedido", "cupo_credito",
+    ],
+    "Consentimientos": [
+        "id_cliente", "canal", "destino", "aceptado", "fecha",
+    ],
+    "Perfil_Cliente": [
+        "id_cliente", "nombre_preferido", "vehiculos", "notas",
+        "preferencias", "ultima_interaccion",
     ],
 }
 
@@ -437,3 +457,203 @@ class BackendSheets(Backend):
         else:
             registros.append(nuevo)
         self._escribir_todo("Envios", registros)
+
+    # --- fichas / consentimiento / perfil (v5) --------------------------------
+    def listar_fichas(self) -> list[FichaCliente]:
+        salida = []
+        try:
+            filas = self._leer("Clientes_Seguridad")
+        except Exception:
+            log.warning("Pestaña Clientes_Seguridad no disponible")
+            return []
+        for r in filas:
+            celular = str(r.get("celular", "")).strip()
+            nombre = str(r.get("nombre", "")).strip()
+            if not celular and not nombre:
+                continue
+            tipo_txt = str(r.get("tipo", "contado")).strip().lower()
+            estado_txt = str(r.get("estado", "activo")).strip().lower()
+            try:
+                tipo = TipoCliente(tipo_txt)
+            except ValueError:
+                tipo = TipoCliente.CONTADO
+            try:
+                estado = EstadoCliente(estado_txt)
+            except ValueError:
+                estado = EstadoCliente.ACTIVO
+            salida.append(
+                FichaCliente(
+                    id_cliente=str(r.get("id_cliente", "")).strip(),
+                    nombre=nombre,
+                    celular=celular,
+                    nit=str(r.get("nit", "")).strip(),
+                    tipo=tipo,
+                    estado=estado,
+                    saldo_deuda=_num(r.get("saldo_deuda")),
+                    correo=str(r.get("correo", "")).strip(),
+                    direccion=str(r.get("direccion", "")).strip(),
+                    ciudad=str(r.get("ciudad", "")).strip(),
+                    placa=str(r.get("placa", "")).strip(),
+                    ref_ultimo_pedido=str(r.get("ref_ultimo_pedido", "")).strip(),
+                    cupo_credito=_num(r.get("cupo_credito")),
+                )
+            )
+        return salida
+
+    def guardar_ficha(self, ficha: FichaCliente) -> None:
+        if not ficha.id_cliente:
+            ficha.id_cliente = self.siguiente_id_cliente()
+        registros = self._leer("Clientes_Seguridad", usar_cache=False)
+        nuevo = {
+            "id_cliente": ficha.id_cliente,
+            "nombre": ficha.nombre,
+            "celular": ficha.celular,
+            "nit": ficha.nit,
+            "tipo": ficha.tipo.value,
+            "estado": ficha.estado.value,
+            "saldo_deuda": ficha.saldo_deuda,
+            "correo": ficha.correo,
+            "direccion": ficha.direccion,
+            "ciudad": ficha.ciudad,
+            "placa": ficha.placa,
+            "ref_ultimo_pedido": ficha.ref_ultimo_pedido,
+            "cupo_credito": ficha.cupo_credito,
+        }
+        for r in registros:
+            if str(r.get("id_cliente", "")).strip() == ficha.id_cliente:
+                r.update(nuevo)
+                break
+            mismo_cel = ficha.celular and str(r.get("celular", "")).strip() == ficha.celular
+            if mismo_cel:
+                r.update(nuevo)
+                break
+        else:
+            registros.append(nuevo)
+        self._escribir_todo("Clientes_Seguridad", registros)
+
+    def listar_consentimientos(self) -> list[Consentimiento]:
+        try:
+            filas = self._leer("Consentimientos")
+        except Exception:
+            return []
+        salida = []
+        for r in filas:
+            aceptado = str(r.get("aceptado", "")).strip().lower() in (
+                "1", "true", "si", "sí", "yes", "on",
+            )
+            salida.append(
+                Consentimiento(
+                    id_cliente=str(r.get("id_cliente", "")).strip(),
+                    canal=str(r.get("canal", "telegram")).strip() or "telegram",
+                    destino=str(r.get("destino", "")).strip(),
+                    aceptado=aceptado,
+                    fecha=_texto_a_fecha(r.get("fecha", "")),
+                )
+            )
+        return salida
+
+    def guardar_consentimiento(self, registro: Consentimiento) -> None:
+        registros = self._leer("Consentimientos", usar_cache=False)
+        nuevo = {
+            "id_cliente": registro.id_cliente,
+            "canal": registro.canal,
+            "destino": registro.destino,
+            "aceptado": "true" if registro.aceptado else "false",
+            "fecha": _fecha_a_texto(registro.fecha or ahora()),
+        }
+        for r in registros:
+            mismo_id = (
+                registro.id_cliente
+                and str(r.get("id_cliente", "")).strip() == registro.id_cliente
+                and str(r.get("canal", "")).strip() == registro.canal
+            )
+            mismo_dest = (
+                str(r.get("canal", "")).strip() == registro.canal
+                and str(r.get("destino", "")).strip() == registro.destino
+            )
+            if mismo_id or mismo_dest:
+                r.update(nuevo)
+                break
+        else:
+            registros.append(nuevo)
+        self._escribir_todo("Consentimientos", registros)
+
+    def listar_perfiles(self) -> list[PerfilCliente]:
+        try:
+            filas = self._leer("Perfil_Cliente")
+        except Exception:
+            return []
+        salida = []
+        for r in filas:
+            cid = str(r.get("id_cliente", "")).strip()
+            if not cid:
+                continue
+            salida.append(
+                PerfilCliente(
+                    id_cliente=cid,
+                    nombre_preferido=str(r.get("nombre_preferido", "")).strip(),
+                    vehiculos=str(r.get("vehiculos", "")).strip(),
+                    notas=str(r.get("notas", "")).strip(),
+                    preferencias=str(r.get("preferencias", "")).strip(),
+                    ultima_interaccion=_texto_a_fecha(r.get("ultima_interaccion", "")),
+                )
+            )
+        return salida
+
+    def guardar_perfil(self, perfil: PerfilCliente) -> None:
+        registros = self._leer("Perfil_Cliente", usar_cache=False)
+        nuevo = {
+            "id_cliente": perfil.id_cliente,
+            "nombre_preferido": perfil.nombre_preferido,
+            "vehiculos": perfil.vehiculos,
+            "notas": perfil.notas,
+            "preferencias": perfil.preferencias,
+            "ultima_interaccion": _fecha_a_texto(perfil.ultima_interaccion or ahora()),
+        }
+        for r in registros:
+            if str(r.get("id_cliente", "")).strip() == perfil.id_cliente:
+                r.update(nuevo)
+                break
+        else:
+            registros.append(nuevo)
+        self._escribir_todo("Perfil_Cliente", registros)
+
+    def listar_pagos_parciales(self, pedido_id: str) -> list[PagoParcial]:
+        try:
+            filas = self._leer("Pagos_Parciales")
+        except Exception:
+            return []
+        salida = []
+        for r in filas:
+            if str(r.get("pedido_id", "")).strip() != pedido_id:
+                continue
+            salida.append(
+                PagoParcial(
+                    pedido_id=pedido_id,
+                    referencia=str(r.get("referencia", "")).strip(),
+                    monto=_num(r.get("monto")),
+                    fuente=str(r.get("fuente", "wompi")).strip() or "wompi",
+                    evento_id=str(r.get("evento_id", "")).strip(),
+                    fecha=_texto_a_fecha(r.get("fecha", "")),
+                )
+            )
+        return salida
+
+    def guardar_pago_parcial(self, registro: PagoParcial) -> None:
+        registros = self._leer("Pagos_Parciales", usar_cache=False)
+        # Idempotencia: un evento_id repetido (reintento de webhook) no se suma dos veces.
+        if registro.evento_id and any(
+            str(r.get("evento_id", "")).strip() == registro.evento_id for r in registros
+        ):
+            return
+        registros.append(
+            {
+                "pedido_id": registro.pedido_id,
+                "referencia": registro.referencia,
+                "monto": registro.monto,
+                "fuente": registro.fuente,
+                "evento_id": registro.evento_id,
+                "fecha": _fecha_a_texto(registro.fecha or ahora()),
+            }
+        )
+        self._escribir_todo("Pagos_Parciales", registros)
