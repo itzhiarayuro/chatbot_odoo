@@ -19,6 +19,11 @@ env/
 .env
 *.env.local
 
+# Credenciales de cuentas de servicio (Google, etc. — nunca subir al repo)
+credentials.json
+*-credentials.json
+service-account*.json
+
 # Preferencias personales de agentes (no se comparten)
 CLAUDE.local.md
 AGENTS.local.md
