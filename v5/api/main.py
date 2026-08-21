@@ -23,6 +23,7 @@ from .backends import construir_backend, obtener_backend
 from .canales.notificador import Notificador
 from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica
 from .config import Config
+from .flujo import gate_consentimiento, gate_nit, gate_tipo, identificar
 from .herramientas import todas as todas_las_herramientas
 from .herramientas.registro import Contexto
 from .ia.agente import Agente, MemoriaConversaciones
@@ -121,9 +122,9 @@ async def _refrescar_catalogo(backend) -> None:
 
 
 app = FastAPI(
-    title="Chatbot Odoo v4",
+    title="Chatbot Odoo v5",
     description="Motor de ventas — n8n es solo la tubería",
-    version="4.0.0",
+    version="5.0.0",
     lifespan=_ciclo_de_vida,
 )
 
@@ -189,7 +190,7 @@ def _verificar_token(x_api_key: str | None) -> None:
 
 @app.get("/health", tags=["sistema"])
 async def health():
-    return {"ok": True, "version": "4.0.0"}
+    return {"ok": True, "version": "5.0.0"}
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +211,8 @@ async def chat(
     # Reconstruir (o crear) el cliente a partir del backend
     telefono = (body.telefono or "").strip()
     cliente = backend.obtener_cliente_por_telefono(telefono) if telefono else None
+    if not cliente and body.chat_id:
+        cliente = backend.obtener_cliente_por_chat(body.canal, body.chat_id)
     if not cliente:
         cliente = Cliente(
             telefono=telefono,
@@ -221,6 +224,34 @@ async def chat(
     cliente.canal = body.canal
     if body.chat_id:
         cliente.chat_id = body.chat_id
+    if telefono:
+        cliente.telefono = telefono
+
+    # Habeas Data: sin autorización el agente de ventas no corre.
+    gate = gate_consentimiento(backend, cliente, body.texto or "")
+    cliente = gate.cliente or cliente
+    if gate.bloquear:
+        ms = int((time.monotonic() - t0) * 1000)
+        return SalidaChat(respuesta=gate.texto, pedir_telefono=False, ms=ms)
+
+    cliente = identificar(backend, cliente)
+
+    # Fase 2: Tipo de cliente (crédito/contado) + validación NIT
+    gate = gate_tipo(backend, cliente, body.texto or "")
+    cliente = gate.cliente or cliente
+    if gate.bloquear:
+        ms = int((time.monotonic() - t0) * 1000)
+        return SalidaChat(respuesta=gate.texto, pedir_telefono=False, ms=ms)
+
+    # Validación NIT (solo si está en etapa TIPO esperando NIT)
+    gate = gate_nit(backend, cliente, body.texto or "")
+    cliente = gate.cliente or cliente
+    if gate.bloquear:
+        ms = int((time.monotonic() - t0) * 1000)
+        return SalidaChat(respuesta=gate.texto, pedir_telefono=False, ms=ms)
+
+    cliente.ultimo_contacto = cliente.ultimo_contacto
+    backend.guardar_cliente(cliente)
 
     # Cargar el carrito para el sistema de contexto
     carrito = backend.leer_carrito(telefono) if telefono else Carrito(telefono="")

@@ -15,7 +15,7 @@ mensaje. El objetivo acá es que no lo sepa nunca.
 from __future__ import annotations
 
 from ..config import Config
-from ..modelos import Carrito, Cliente
+from ..modelos import Carrito, Cliente, EtapaFlujo
 
 NOMBRE_ASESOR = "Oscar"
 
@@ -83,6 +83,17 @@ pedir y consultar envíos sí.
 botón; no pidas que lo escriban a mano.
 """
 
+HABEAS_E_IDENTIFICACION = """\
+HABEAS DATA E IDENTIFICACIÓN (obligatorio, Ley 1581 + opt-in de WhatsApp)
+- Si el sistema te dice que el cliente YA autorizó, no vuelvas a pedir el consentimiento.
+- Si aún no autorizó, el sistema ya se lo pidió: tú no vendes nada hasta que acepte.
+- Si rechazó, despídete corto y no insistas con productos.
+- Cliente conocido: salúdalo por su nombre una vez y sigue. No recites su ficha.
+- Cliente nuevo: ofrece registrarlo (nombre, celular, dirección, correo Gmail). \
+Usa registrar_cliente cuando te dé los datos. Confirma que ya autorizó datos.
+- En WhatsApp esto cabe en 2 botones (Acepto / No acepto); no armes menús de más de 3 opciones.
+"""
+
 FLUJO_VENTA = """\
 EL CICLO DE UNA VENTA
 1. El cliente arma su pedido y tú lo guardas en el carrito apenas diga que quiere algo.
@@ -100,6 +111,18 @@ consultar_pedido y responde con el detalle real que te devuelva, nunca digas \
 disculpas y avisas que un asesor lo llama.
 """
 
+TIPO_CREDITO_CONTADO = """\
+TIPO DE CLIENTE (crédito / contado) — Fase 2
+- Si el sistema te dice que está en etapa TIPO, NO vendas. El sistema maneja la
+  pregunta de crédito/contado y la validación de NIT.
+- Cliente CRÉDITO ACTIVO: el sistema ya validó NIT y cupo. Tú solo vendes normal.
+- Cliente CRÉDITO BLOQUEADO: el sistema lo bloqueó y derivó a Cartera. Tú NO
+  insistas, NO ofrezcas productos, solo di que lo derivamos con Cartera si
+  insiste.
+- Cliente CONTADO: vende normal.
+- En WhatsApp la pregunta de tipo cabe en 2 botones (Crédito / Contado).
+"""
+
 
 def construir_sistema(config: Config, cliente: Cliente, carrito: Carrito,
                       contexto_extra: str = "") -> str:
@@ -110,6 +133,8 @@ def construir_sistema(config: Config, cliente: Cliente, carrito: Carrito,
             negocio=config.negocio_nombre,
             moneda=config.moneda,
         ),
+        HABEAS_E_IDENTIFICACION,
+        TIPO_CREDITO_CONTADO,
         FLUJO_VENTA,
     ]
 
@@ -141,16 +166,37 @@ def construir_sistema(config: Config, cliente: Cliente, carrito: Carrito,
             + "\n".join(f"- {d}" for d in datos)
         )
 
-    if cliente.identificado:
-        quien = f"teléfono {cliente.telefono}"
-        if cliente.nombre:
-            quien += f", se llama {cliente.nombre} (úsalo, pero sin repetirlo en cada mensaje)"
-        partes.append(f"CLIENTE ACTUAL\n{quien}.")
+    if cliente.consentimiento_aceptado:
+        estado_hd = "autorizó el tratamiento de datos"
     else:
+        estado_hd = "TODAVÍA NO autorizó datos — no vendas ni registres nada"
+    quien = f"etapa {cliente.etapa.value}; {estado_hd}"
+    if cliente.identificado:
+        quien += f"; teléfono {cliente.telefono}"
+    if cliente.ficha_completa:
+        quien += (
+            f"; se llama {cliente.nombre} (úsalo una vez, sin recitar la ficha); "
+            f"id {cliente.id_cliente}"
+        )
+    elif cliente.consentimiento_aceptado and not cliente.ficha_completa:
+        quien += (
+            ". No está en la base: ofrece crear la ficha con registrar_cliente "
+            "(nombre, celular, dirección, correo)."
+        )
+    if not cliente.identificado:
+        quien += (
+            ". Sin teléfono: puede preguntar precios, pero para carrito/pedido "
+            "empieza con [PEDIR_TELEFONO]."
+        )
+    partes.append(f"CLIENTE ACTUAL\n{quien}.")
+    if cliente.etapa == EtapaFlujo.CONSENTIMIENTO:
         partes.append(
-            "CLIENTE ACTUAL\nTodavía no tenemos su teléfono. Puede preguntar precios "
-            "y existencias sin problema, pero para guardarle el carrito, cotizar, "
-            "pedir o consultar un envío hay que pedírselo con [PEDIR_TELEFONO]."
+            "Ahora mismo el sistema está pidiendo Habeas Data. No hables de productos."
+        )
+    if cliente.etapa == EtapaFlujo.TIPO:
+        partes.append(
+            "Ahora mismo el sistema está preguntando tipo de cliente (crédito/contado) "
+            "o validando NIT. No hables de productos ni ofrezcas nada."
         )
 
     if not carrito.vacio:

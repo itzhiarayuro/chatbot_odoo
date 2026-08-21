@@ -1,0 +1,348 @@
+"""Máquina de estados del cliente — Fase 1: consentimiento + identificación.
+Fase 2: tipo de cliente (crédito/contado) + bloqueo por cartera.
+
+El gate de Habeas Data vive en código, no en el prompt: si el cliente no
+aceptó, el agente de ventas no corre. Así un modelo despistado no puede
+saltar la Ley 1581 ni el opt-in de WhatsApp.
+
+WhatsApp: el mensaje de consentimiento cabe en 2 botones reply (Acepto /
+No acepto), dentro del tope de 3. Es el primer mensaje de una conversación
+iniciada por el usuario → estamos dentro de la ventana de 24 h; no hace
+falta plantilla.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from .backends.base import Backend
+from .modelos import (
+    Cliente,
+    Consentimiento,
+    EtapaFlujo,
+    FichaCliente,
+    ahora,
+)
+
+# Token para que n8n (Fase 8) arme botones nativos. En Telegram se muestra
+# como texto; el usuario responde "Acepto" o "No acepto".
+TOKEN_BOTONES_CONSENTIMIENTO = "[BOTONES:Acepto|No acepto]"
+
+MENSAJE_HABEAS = (
+    "Antes de seguir, por la Ley 1581 de Habeas Data necesito su "
+    "autorización para tratar sus datos (nombre, celular, dirección y "
+    "correo) y para escribirle por este canal.\n\n"
+    "¿Autoriza el tratamiento de sus datos?\n"
+    "Responda *Acepto* o *No acepto*.\n"
+    f"{TOKEN_BOTONES_CONSENTIMIENTO}"
+)
+
+MENSAJE_RECHAZO = (
+    "Listo, no hay problema. Sin esa autorización no puedo atenderlo por "
+    "acá. Si más adelante cambia de opinión, escríbame y empezamos de cero."
+)
+
+MENSAJE_YA_RECHAZADO = (
+    "En este chat quedó registrada su decisión de no autorizar el uso de "
+    "datos. Si quiere continuar, escriba *Acepto* y retomamos."
+)
+
+# --- Fase 2: Tipo de cliente (crédito / contado) ------------------------------
+
+TOKEN_BOTONES_TIPO = "[BOTONES:Crédito|Contado]"
+
+MENSAJE_TIPO = (
+    "Perfecto. Para continuar, ¿cómo maneja sus compras con nosotros?\n\n"
+    "*Crédito* → facturamos a 30/60 días (requiere NIT y cupo aprobado)\n"
+    "*Contado* → paga al confirmar el pedido\n\n"
+    "Responda *Crédito* o *Contado*.\n"
+    f"{TOKEN_BOTONES_TIPO}"
+)
+
+MENSAJE_PEDIR_NIT = (
+    "Entendido, maneja *crédito*.\n\n"
+    "Necesito su **NIT completo SIN dígito de verificación** "
+    "(ejemplo: 900123456).\n\n"
+    "Escríbalo y valido su cupo."
+)
+
+MENSAJE_NIT_INCORRECTO = (
+    "Ese NIT no coincide con nuestra base. Por favor verifique y "
+    "envíe el NIT **sin dígito de verificación** (solo números)."
+)
+
+MENSAJE_BLOQUEADO_CARTERA = (
+    "Su cuenta está **bloqueada por cartera** (deuda pendiente: "
+    "{saldo_deuda:,.0f}).\n\n"
+    "No puedo procesar nuevos pedidos hasta que se regularice el saldo "
+    "total. Lo derivamos con un analista de *Cartera* para que le den "
+    "una solución.\n\n"
+    "Escríbanos cuando haya hecho el pago total y revisamos."
+)
+
+MENSAJE_CREDITO_ACTIVO = (
+    "NIT validado. Tiene cupo de crédito disponible: "
+    "{cupo_credito:,.0f}.\n\n"
+    "¿En qué le ayudo hoy?"
+)
+
+MENSAJE_CONTADO = (
+    "Entendido, maneja *contado*.\n\n"
+    "¿En qué le ayudo hoy?"
+)
+
+_ACEPTA = frozenset({
+    "acepto", "si", "sí", "ok", "okay", "de acuerdo", "autorizo",
+    "aceptar", "claro", "dale", "listo", "yes", "si acepto", "sí acepto",
+})
+_RECHAZA = frozenset({
+    "no acepto", "no", "rechazo", "no autorizo", "no quiero", "nunca",
+})
+
+
+def _normalizar(texto: str) -> str:
+    texto = (texto or "").strip().lower()
+    texto = "".join(
+        c for c in unicodedata.normalize("NFD", texto)
+        if unicodedata.category(c) != "Mn"
+    )
+    texto = re.sub(r"[^a-z0-9\s]", " ", texto)
+    return re.sub(r"\s+", " ", texto).strip()
+
+
+def interpretar_consentimiento(texto: str) -> bool | None:
+    """True = acepta, False = rechaza, None = no se entiende."""
+    n = _normalizar(texto)
+    if not n:
+        return None
+    if n in _RECHAZA or n.startswith("no acept"):
+        return False
+    if n in _ACEPTA or n.startswith("acept"):
+        return True
+    # Frases un poco más largas: "sí, acepto el tratamiento"
+    if "no acept" in n or "no autoriz" in n:
+        return False
+    if "acepto" in n or "autorizo" in n:
+        return True
+    return None
+
+
+def clave_consentimiento(canal: str, destino: str, id_cliente: str = "") -> tuple[str, str]:
+    return (id_cliente or "", f"{canal}:{destino}")
+
+
+def consentimiento_de(backend: Backend, cliente: Cliente) -> Consentimiento | None:
+    destino = cliente.chat_id or cliente.telefono
+    mejor: Consentimiento | None = None
+    for c in backend.listar_consentimientos():
+        if cliente.id_cliente and c.id_cliente == cliente.id_cliente:
+            return c
+        if c.canal == cliente.canal and c.destino == destino:
+            mejor = c
+        elif cliente.telefono and c.destino == cliente.telefono:
+            mejor = c
+    return mejor
+
+
+def aplicar_ficha(cliente: Cliente, ficha: FichaCliente) -> Cliente:
+    cliente.id_cliente = ficha.id_cliente
+    cliente.nombre = ficha.nombre or cliente.nombre
+    cliente.telefono = ficha.celular or cliente.telefono
+    cliente.nit = ficha.nit
+    cliente.tipo = ficha.tipo
+    cliente.estado_cliente = ficha.estado
+    cliente.saldo_deuda = ficha.saldo_deuda
+    cliente.correo = ficha.correo
+    cliente.direccion = ficha.direccion or cliente.direccion
+    cliente.ciudad = ficha.ciudad
+    cliente.placa = ficha.placa
+    cliente.ref_ultimo_pedido = ficha.ref_ultimo_pedido
+    cliente.cupo_credito = ficha.cupo_credito
+    return cliente
+
+
+def resolver_ficha(backend: Backend, cliente: Cliente) -> FichaCliente | None:
+    if cliente.telefono:
+        ficha = backend.obtener_ficha_por_celular(cliente.telefono)
+        if ficha:
+            return ficha
+    if cliente.nombre:
+        return backend.obtener_ficha_por_nombre(cliente.nombre)
+    return None
+
+
+def registrar_consentimiento(
+    backend: Backend, cliente: Cliente, aceptado: bool
+) -> Consentimiento:
+    destino = cliente.chat_id or cliente.telefono
+    registro = Consentimiento(
+        id_cliente=cliente.id_cliente,
+        canal=cliente.canal,
+        destino=destino,
+        aceptado=aceptado,
+        fecha=ahora(),
+    )
+    backend.guardar_consentimiento(registro)
+    cliente.consentimiento_aceptado = aceptado
+    cliente.etapa = (
+        EtapaFlujo.IDENTIFICACION if aceptado else EtapaFlujo.CONSENTIMIENTO
+    )
+    return registro
+
+
+class ResultadoGate:
+    """Si `bloquear` es True, el chat no llama al agente de ventas."""
+
+    def __init__(self, bloquear: bool, texto: str = "", cliente: Cliente | None = None):
+        self.bloquear = bloquear
+        self.texto = texto
+        self.cliente = cliente
+
+
+def gate_consentimiento(
+    backend: Backend, cliente: Cliente, texto_usuario: str
+) -> ResultadoGate:
+    """Primer filtro de cada turno. Idempotente."""
+    existente = consentimiento_de(backend, cliente)
+    if existente and existente.aceptado:
+        cliente.consentimiento_aceptado = True
+        if cliente.etapa == EtapaFlujo.CONSENTIMIENTO:
+            cliente.etapa = EtapaFlujo.IDENTIFICACION
+        return ResultadoGate(bloquear=False, cliente=cliente)
+
+    decision = interpretar_consentimiento(texto_usuario)
+
+    if existente and not existente.aceptado:
+        if decision is True:
+            registrar_consentimiento(backend, cliente, True)
+            return ResultadoGate(bloquear=False, cliente=cliente)
+        if decision is False:
+            return ResultadoGate(bloquear=True, texto=MENSAJE_RECHAZO, cliente=cliente)
+        return ResultadoGate(bloquear=True, texto=MENSAJE_YA_RECHAZADO, cliente=cliente)
+
+    # Sin registro todavía
+    if decision is True:
+        registrar_consentimiento(backend, cliente, True)
+        return ResultadoGate(bloquear=False, cliente=cliente)
+    if decision is False:
+        registrar_consentimiento(backend, cliente, False)
+        return ResultadoGate(bloquear=True, texto=MENSAJE_RECHAZO, cliente=cliente)
+    return ResultadoGate(bloquear=True, texto=MENSAJE_HABEAS, cliente=cliente)
+
+
+def _normalizar_nit(texto: str) -> str:
+    """Deja solo dígitos del NIT."""
+    return re.sub(r"\D", "", texto or "")
+
+
+def interpretar_tipo(texto: str) -> str | None:
+    """Devuelve 'credito', 'contado' o None si no se entiende."""
+    n = _normalizar(texto)
+    if not n:
+        return None
+    if n in ("credito", "crédito", "cred", "fiado", "cuenta"):
+        return "credito"
+    if n in ("contado", "efectivo", "pago", "ahora", "ya"):
+        return "contado"
+    return None
+
+
+def validar_nit(backend: Backend, nit: str, cliente: Cliente) -> bool:
+    """Valida que el NIT coincida con la ficha del cliente."""
+    if not cliente.id_cliente:
+        return False
+    nit_limpio = _normalizar_nit(nit)
+    ficha_nit = _normalizar_nit(cliente.nit)
+    return nit_limpio == ficha_nit and bool(nit_limpio)
+
+
+def gate_tipo(
+    backend: Backend, cliente: Cliente, texto_usuario: str
+) -> ResultadoGate:
+    """Segundo filtro: define tipo de cliente y valida NIT si es crédito.
+    
+    Solo se ejecuta si ya pasó el gate de consentimiento y el cliente está identificado.
+    """
+    # Si ya pasó la etapa TIPO (está en ASESORIA o KYC), no volver a preguntar
+    if cliente.etapa in (EtapaFlujo.ASESORIA, EtapaFlujo.KYC):
+        return ResultadoGate(bloquear=False, cliente=cliente)
+
+    # Primera vez en etapa TIPO (viene de IDENTIFICACION): preguntar tipo
+    if cliente.etapa != EtapaFlujo.TIPO:
+        cliente.etapa = EtapaFlujo.TIPO
+        cliente.tipo = None  # limpiar tipo de ficha; esperamos respuesta del usuario
+        return ResultadoGate(bloquear=True, texto=MENSAJE_TIPO, cliente=cliente)
+
+    # Ya está en TIPO: si cliente.tipo es None, esperamos respuesta del usuario
+    if cliente.tipo is None:
+        tipo = interpretar_tipo(texto_usuario)
+        if tipo is None:
+            return ResultadoGate(bloquear=True, texto=MENSAJE_TIPO, cliente=cliente)
+
+        if tipo == "credito":
+            # Pide NIT
+            cliente.etapa = EtapaFlujo.TIPO  # se queda en TIPO esperando NIT
+            # cliente.tipo = None ya está como flag: esperando NIT
+            return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_NIT, cliente=cliente)
+        else:
+            # Contado: avanza directo
+            cliente.etapa = EtapaFlujo.ASESORIA
+            return ResultadoGate(bloquear=False, texto=MENSAJE_CONTADO, cliente=cliente)
+
+    # Si cliente.tipo NO es None (vino de la ficha y no se preguntó), procesar directo
+    # (caso edge: cliente identificado pero gate_tipo llamado sin pasar por la pregunta)
+    if cliente.tipo.value == "credito":
+        if cliente.estado_cliente.value == "bloqueado":
+            texto = MENSAJE_BLOQUEADO_CARTERA.format(saldo_deuda=cliente.saldo_deuda)
+            return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
+        # Crédito activo
+        texto = MENSAJE_CREDITO_ACTIVO.format(cupo_credito=cliente.cupo_credito)
+        cliente.etapa = EtapaFlujo.ASESORIA
+        return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
+    else:
+        # Contado
+        cliente.etapa = EtapaFlujo.ASESORIA
+        return ResultadoGate(bloquear=False, texto=MENSAJE_CONTADO, cliente=cliente)
+
+
+def gate_nit(
+    backend: Backend, cliente: Cliente, texto_usuario: str
+) -> ResultadoGate:
+    """Tercer filtro (solo para crédito): valida el NIT enviado."""
+    # Solo aplica si está en TIPO y eligió crédito (cliente.tipo es None como flag)
+    if cliente.etapa != EtapaFlujo.TIPO or cliente.tipo is not None:
+        return ResultadoGate(bloquear=False, cliente=cliente)
+
+    nit = _normalizar_nit(texto_usuario)
+    if not nit:
+        return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_NIT, cliente=cliente)
+
+    if validar_nit(backend, nit, cliente):
+        # NIT correcto: restaurar tipo desde ficha y verificar estado
+        ficha = resolver_ficha(backend, cliente)
+        if ficha:
+            aplicar_ficha(cliente, ficha)
+        if cliente.estado_cliente.value == "bloqueado":
+            texto = MENSAJE_BLOQUEADO_CARTERA.format(saldo_deuda=cliente.saldo_deuda)
+            return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
+        # Crédito activo
+        texto = MENSAJE_CREDITO_ACTIVO.format(cupo_credito=cliente.cupo_credito)
+        cliente.etapa = EtapaFlujo.ASESORIA
+        return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
+    else:
+        return ResultadoGate(bloquear=True, texto=MENSAJE_NIT_INCORRECTO, cliente=cliente)
+
+
+def identificar(backend: Backend, cliente: Cliente) -> Cliente:
+    """Carga la ficha si el celular o el nombre ya están en la base."""
+    ficha = resolver_ficha(backend, cliente)
+    if ficha:
+        aplicar_ficha(cliente, ficha)
+        if cliente.consentimiento_aceptado:
+            cliente.etapa = EtapaFlujo.IDENTIFICACION  # Fase 2 pondrá TIPO/KYC en medio
+        cons = consentimiento_de(backend, cliente)
+        if cons and not cons.id_cliente and cliente.id_cliente:
+            cons.id_cliente = cliente.id_cliente
+            backend.guardar_consentimiento(cons)
+    return cliente
