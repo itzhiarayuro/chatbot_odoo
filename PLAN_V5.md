@@ -34,11 +34,63 @@ esto es únicamente scaffolding + una porción de la Fase 7):
   v4), usando la credencial `Telegram dev bot (v5)`. `N8N_NOTIFICAR_URL` de
   `chatbot-odoo-v5` ya apunta a `.../webhook/notificar-v5`. Probado real: mensaje
   por Telegram → Oscar responde vía v5.
-- **v5 hoy es funcionalmente idéntica a v4**, salvo que el pago es por link Wompi
-  en vez de foto+comprobante. `persona.py`, el flujo de venta, TODO lo demás es
-  literal lo de v4. Ninguna Fase 1-9 (Habeas Data, crédito/bloqueo, KYC, memoria
-  dinámica, búsqueda marca→modelo, 2FA, reservas/TTL, pagos parciales, WhatsApp,
-  multi-tenant) tiene una sola línea de código todavía.
+- **Fases 1-7 construidas y con 90/90 tests en verde** (sesión del 2026-08-21,
+  después de la de Wompi):
+  - **Fase 1** (Habeas Data + identificación): `flujo.gate_consentimiento` +
+    `identificar`; pestañas/estructuras `Clientes_Seguridad`, `Consentimientos`,
+    `Perfil_Cliente`; semilla de 5 clientes en `BackendMemoria.FICHAS_SEMILLA`.
+  - **Fase 2** (crédito/contado + bloqueo cartera): `flujo.gate_tipo` +
+    `gate_nit`.
+  - **Fase 3** (KYC): `flujo.gate_kyc` — pregunta un dato de seguridad
+    (ciudad/placa/ref_ultimo_pedido) una vez por conversación, 3 intentos antes
+    de derivar a humano.
+  - **Fase 4** (memoria dinámica): `herramientas/perfil.py` —
+    `tocar_perfil()` en cada turno, tool `actualizar_perfil` para que el
+    modelo guarde vehículos/notas: se inyecta en `construir_sistema`.
+  - **Fase 5** (búsqueda + ocultar stock): `catalogo._consultar_stock` ya no
+    revela cantidades ni dice "AGOTADO"; `persona.py` guía marca→modelo
+    cuando el cliente está perdido; todos los clientes son mayoristas.
+  - **Fase 6** (2FA por correo): `seguridad/otp.py` (Gmail SMTP gratis, log si
+    no hay credenciales); `registrar_pedido` genera el código solo si hay
+    correo en ficha; `ciclo.procesar_pago` ya NO despacha automáticamente —
+    factura pero espera 2FA; tool `verificar_codigo_2fa` libera el despacho
+    que quedó pendiente.
+  - **Fase 7 completa**: `Pedido.reserva_expira_en` (TTL 24h configurable),
+    `ciclo.tick_reservas` + `POST /reservas/tick` liberan stock solo (usa que
+    `EXPIRADO` no cuenta en `ESTADOS_QUE_RESERVAN`, cero cambios en
+    `catalogo.py`); `POST /pagos/webhook` ahora **acumula** pagos parciales
+    (`PagoParcial`, idempotente por `evento_id`) y solo libera al completar
+    el 100%.
+  - **⚠️ BUG CRÍTICO encontrado y corregido en el camino**: los gates que
+    bloquean no guardaban el cliente antes de responder, y `identificar()`
+    reseteaba `cliente.etapa` a `IDENTIFICACION` en cada turno sin importar si
+    ya había avanzado — en una conversación real por Telegram (cada turno es
+    una llamada HTTP nueva) esto hacía que el bot repitiera la pregunta de
+    crédito/contado en bucle infinito. Corregido en `main.py` (guarda cliente
+    en cada gate que bloquea) y `flujo.identificar` (solo avanza
+    CONSENTIMIENTO→IDENTIFICACION, nunca retrocede). Cubierto por
+    `test_persistencia_chat.py` para que no vuelva a pasar silenciosamente.
+- **Fase 8 (WhatsApp) — parcial, a propósito**: lo que SÍ se construyó y es
+  real: `canales/ventana.py` (`dentro_de_ventana_24h`, decide texto libre vs
+  plantilla), reusa el tipo `Mensaje` `plantilla` que ya traía v4. Lo que NO
+  se hizo — porque depende de credenciales que **solo el usuario puede dar**
+  (verificación de negocio en Meta, `phone_number_id`, access token,
+  plantillas registradas y aprobadas por Meta): conectar de verdad a Meta
+  Cloud API, y la rama WhatsApp del flujo 02 de n8n sigue siendo un stub.
+  Construir eso sin credenciales reales sería teatro, no una feature.
+- **Fase 9 (multi-tenant) — scaffold deliberado, no enganchado**: `tenants.py`
+  tiene el registro (`resolver_tenant`, `resolver_config`) con Oscar/La Tienda
+  como único tenant; `resolver_config()` hoy devuelve la `Config` global de
+  siempre, cero cambio de comportamiento. **No se enganchó a `main.py`** (el
+  singleton `_config`/`obtener_backend()`) a propósito: es una refactorización
+  de riesgo alto para hacerla a las carreras justo antes de una demo. El
+  siguiente paso real está documentado en el docstring de `tenants.py`.
+- **`v5/api` compila y pasa 90/90 tests** (`MODO_SIMULADO=true pytest api/tests/`
+  desde `v5/`, con el venv en `/tmp/v5venv` si sigue vivo). Falta redesplegar
+  a Cloud Run después de esta sesión — verificar con
+  `gcloud run services describe chatbot-odoo-v5 --region us-central1
+  --format="value(status.latestReadyRevisionName)"` si el código de hoy ya
+  está en producción antes de asumir que sí.
 
 **Gotchas de infraestructura para no repetir (perdieron tiempo real hoy):**
 - El `Dockerfile` vive en `v4/api/` y `v5/api/`, **no en la raíz**. `gcloud run
@@ -75,8 +127,11 @@ esto es únicamente scaffolding + una porción de la Fase 7):
   — si no, el modelo sigue diciendo "mande la foto" aunque ya se mandó el link
   (bug real que se encontró y corrigió).
 
-**Siguiente paso sugerido:** Fase 1 (Habeas Data + base de clientes) es el primer
-bloque de negocio real; todo lo demás depende de tener identificación de cliente.
+**Siguiente paso sugerido:** conseguir del usuario las credenciales de Meta
+Cloud API (verificación de negocio, `phone_number_id`, access token) para
+terminar la Fase 8 de verdad, y enganchar `tenants.py` a `main.py` (Fase 9)
+con calma, no a las carreras. Antes de cualquiera de las dos: confirmar que
+`chatbot-odoo-v5` en Cloud Run tiene el código de hoy desplegado.
 
 ---
 
