@@ -252,20 +252,43 @@ def tick_reservas(config: Config, backend: Backend) -> list[Mensaje]:
             continue
         pedido.estado = EstadoPedido.EXPIRADO
         backend.guardar_pedido(pedido)
-        texto = (
-            f"Su pedido {pedido.pedido_id} venció sin completar el pago y liberamos "
-            "el apartado. Si todavía lo necesita, escríbame y le armo uno nuevo."
-        )
+        abono = pedido.total_pagado_confirmado
+        if abono > 0:
+            # Había plata abonada: no se le dice al cliente "listo, chao" como
+            # si no hubiera pagado nada — se le avisa que su abono queda a favor
+            # y que Cartera lo contacta.
+            texto = (
+                f"Su pedido {pedido.pedido_id} venció sin completar el pago y "
+                f"liberamos el apartado. Tiene un abono a favor de "
+                f"{config.moneda}{abono:,.0f}: nuestra área de Cartera "
+                f"({config.cartera_telefono}) lo contacta para reintegrarlo o "
+                "aplicarlo a un pedido nuevo."
+            )
+        else:
+            texto = (
+                f"Su pedido {pedido.pedido_id} venció sin completar el pago y liberamos "
+                "el apartado. Si todavía lo necesita, escríbame y le armo uno nuevo."
+            )
         mensajes.append(
             Mensaje(canal=pedido.canal, destino=pedido.destino, tipo="texto", texto=texto)
         )
         if config.vendedor_destino:
+            alerta = (
+                f"⏱️ Pedido {pedido.pedido_id} expiró sin pago completo. Stock liberado."
+            )
+            if abono > 0:
+                # El abono NO se auto-aplica ni se auto-reembolsa: queda marcado
+                # para conciliación manual, porque mover plata sola es peligroso.
+                alerta += (
+                    f" ⚠️ ABONO PENDIENTE de {config.moneda}{abono:,.0f} — "
+                    "conciliar con Cartera (reintegro o traslado a otro pedido)."
+                )
             mensajes.append(
                 Mensaje(
                     canal=config.vendedor_canal or pedido.canal,
                     destino=config.vendedor_destino,
                     tipo="texto",
-                    texto=f"⏱️ Pedido {pedido.pedido_id} expiró sin pago completo. Stock liberado.",
+                    texto=alerta,
                 )
             )
     return mensajes

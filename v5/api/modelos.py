@@ -29,6 +29,9 @@ class Producto(BaseModel):
     # `disponible` lo calcula el catálogo restando lo ya comprometido; no se
     # guarda, para que nunca quede desactualizado en la hoja.
     disponible: int = 0
+    # Enlace a la foto del producto en Odoo (columna nueva del catálogo).
+    # Vacío hasta que el cliente suba el inventario con imágenes.
+    imagen_url: str = ""
 
 
 class LineaPedido(BaseModel):
@@ -121,6 +124,16 @@ class PerfilCliente(BaseModel):
     ultima_interaccion: datetime | None = None
 
 
+class CondicionesComerciales(BaseModel):
+    """Fila de Condiciones_Comerciales: precio especial y bodega asignada por
+    cliente. Vive aparte de FichaCliente porque es un dato comercial que un
+    administrador ajusta a mano, no algo que salga del flujo conversacional."""
+
+    id_cliente: str = ""
+    bodega_asignada: str = ""  # id_bodega ("MED"/"BOG"/"CAL"); vacío = heurística por dirección
+    ajuste_precio_pct: float = 0.0  # + encarece, - descuenta; 0 = precio de lista
+
+
 class PagoParcial(BaseModel):
     """Un abono confirmado contra un pedido (Fase 7). `evento_id` es la clave
     de idempotencia: un webhook reintentado con el mismo id no se vuelve a
@@ -161,6 +174,7 @@ class Cliente(BaseModel):
     # como una respuesta inválida a "crédito o contado" y el bot repregunta
     # eso en vez de validar el NIT.
     esperando_nit: bool = False
+    nit_intentos: int = 0
     # --- v5 Fase 3: KYC (preguntas de seguridad) -----------------------------
     kyc_verificado: bool = False
     kyc_campo_pendiente: str = ""
@@ -224,6 +238,9 @@ class Pedido(BaseModel):
     dosfa_intentos: int = 0
     dosfa_verificado: bool = False
     despachado: bool = False
+    # --- bodega + flete -------------------------------------------------------
+    bodega_asignada: str = ""  # id_bodega resuelto al registrar el pedido
+    flete: float = 0.0
 
     @property
     def subtotal(self) -> float:

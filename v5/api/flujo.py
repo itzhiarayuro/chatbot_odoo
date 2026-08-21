@@ -17,6 +17,7 @@ import re
 import unicodedata
 
 from .backends.base import Backend
+from .config import Config
 from .modelos import (
     Cliente,
     Consentimiento,
@@ -29,10 +30,12 @@ from .modelos import (
 # como texto; el usuario responde "Acepto" o "No acepto".
 TOKEN_BOTONES_CONSENTIMIENTO = "[BOTONES:Acepto|No acepto]"
 
+POLITICA_DATOS_URL = "https://bit.ly/politica-dat-per-dispartes"
+
 MENSAJE_HABEAS = (
-    "Antes de seguir, por la Ley 1581 de Habeas Data necesito su "
-    "autorización para tratar sus datos (nombre, celular, dirección y "
-    "correo) y para escribirle por este canal.\n\n"
+    "Para continuar con nuestra conversación es necesario que aceptes la "
+    "política de protección de datos, conócela aquí: "
+    f"{POLITICA_DATOS_URL}\n\n"
     "¿Autoriza el tratamiento de sus datos?\n"
     "Responda *Acepto* o *No acepto*.\n"
     f"{TOKEN_BOTONES_CONSENTIMIENTO}"
@@ -72,13 +75,30 @@ MENSAJE_NIT_INCORRECTO = (
     "envíe el NIT **sin dígito de verificación** (solo números)."
 )
 
+# Tras varios intentos fallidos no se deja al cliente atrapado repitiendo el
+# NIT para siempre: se ofrece salida por Cartera y se continúa de contado.
+MENSAJE_NIT_SIN_CUPO = (
+    "No logré validar un cupo de crédito con ese NIT. Si cree que debería "
+    "tenerlo, comuníquese con Cartera al {cartera_telefono} para que lo "
+    "habiliten.\n\n"
+    "Mientras tanto seguimos de *contado* para que no se detenga su pedido. "
+    "¿En qué le ayudo hoy?"
+)
+
+_MAX_INTENTOS_NIT = 3
+
 MENSAJE_BLOQUEADO_CARTERA = (
     "Su cuenta está **bloqueada por cartera** (deuda pendiente: "
     "{saldo_deuda:,.0f}).\n\n"
     "No puedo procesar nuevos pedidos hasta que se regularice el saldo "
-    "total. Lo derivamos con un analista de *Cartera* para que le den "
-    "una solución.\n\n"
+    "total. Comuníquese con Cartera al {cartera_telefono} para una solución.\n\n"
     "Escríbanos cuando haya hecho el pago total y revisamos."
+)
+
+MENSAJE_CUPO_INSUFICIENTE = (
+    "Su cupo disponible ({cupo_credito:,.0f}) no alcanza para este pedido "
+    "({total_pedido:,.0f}). Comuníquese con Cartera al {cartera_telefono} "
+    "para ampliar el cupo, o hagamos el pedido por un valor menor."
 )
 
 MENSAJE_CREDITO_ACTIVO = (
@@ -258,7 +278,7 @@ def validar_nit(backend: Backend, nit: str, cliente: Cliente) -> bool:
 
 
 def gate_tipo(
-    backend: Backend, cliente: Cliente, texto_usuario: str
+    backend: Backend, cliente: Cliente, texto_usuario: str, config: Config | None = None
 ) -> ResultadoGate:
     """Segundo filtro: define tipo de cliente. Si elige crédito, pasa la mano
     a `gate_nit` (bandera `esperando_nit`) en vez de validar acá — las dos
@@ -295,7 +315,10 @@ def gate_tipo(
     # (caso edge: cliente identificado pero gate_tipo llamado sin pasar por la pregunta)
     if cliente.tipo.value == "credito":
         if cliente.estado_cliente.value == "bloqueado":
-            texto = MENSAJE_BLOQUEADO_CARTERA.format(saldo_deuda=cliente.saldo_deuda)
+            texto = MENSAJE_BLOQUEADO_CARTERA.format(
+                saldo_deuda=cliente.saldo_deuda,
+                cartera_telefono=(config.cartera_telefono if config else "555 55 55"),
+            )
             return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
         # Crédito activo
         texto = MENSAJE_CREDITO_ACTIVO.format(cupo_credito=cliente.cupo_credito)
@@ -308,7 +331,7 @@ def gate_tipo(
 
 
 def gate_nit(
-    backend: Backend, cliente: Cliente, texto_usuario: str
+    backend: Backend, cliente: Cliente, texto_usuario: str, config: Config | None = None
 ) -> ResultadoGate:
     """Tercer filtro (solo para crédito): valida el NIT enviado."""
     if not cliente.esperando_nit:
@@ -325,13 +348,30 @@ def gate_nit(
             aplicar_ficha(cliente, ficha)
         cliente.esperando_nit = False
         if cliente.estado_cliente.value == "bloqueado":
-            texto = MENSAJE_BLOQUEADO_CARTERA.format(saldo_deuda=cliente.saldo_deuda)
+            texto = MENSAJE_BLOQUEADO_CARTERA.format(
+                saldo_deuda=cliente.saldo_deuda,
+                cartera_telefono=(config.cartera_telefono if config else "555 55 55"),
+            )
             return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
         # Crédito activo
         texto = MENSAJE_CREDITO_ACTIVO.format(cupo_credito=cliente.cupo_credito)
         cliente.etapa = EtapaFlujo.ASESORIA
         return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
     else:
+        cliente.nit_intentos += 1
+        if cliente.nit_intentos >= _MAX_INTENTOS_NIT:
+            # Escape del bucle: se abandona el crédito y se sigue de contado
+            # para no dejar al cliente repitiendo el NIT indefinidamente.
+            from .modelos import TipoCliente
+
+            cliente.esperando_nit = False
+            cliente.nit_intentos = 0
+            cliente.tipo = TipoCliente.CONTADO
+            cliente.etapa = EtapaFlujo.ASESORIA
+            texto = MENSAJE_NIT_SIN_CUPO.format(
+                cartera_telefono=(config.cartera_telefono if config else "555 55 55"),
+            )
+            return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
         # esperando_nit sigue True: el siguiente turno vuelve a intentar el NIT.
         return ResultadoGate(bloquear=True, texto=MENSAJE_NIT_INCORRECTO, cliente=cliente)
 

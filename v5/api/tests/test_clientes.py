@@ -258,6 +258,27 @@ def test_gate_nit_invalido(backend):
     assert cliente.esperando_nit is True  # sigue esperando, no se limpia con NIT malo
 
 
+def test_gate_nit_escape_tras_max_intentos(backend):
+    """Tras 3 NITs malos no se queda en bucle: sale de contado y no bloquea."""
+    cliente = Cliente(canal="telegram", chat_id="207", telefono="3105551001")
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)
+    gate_tipo(backend, cliente, "hola")
+    gate_tipo(backend, cliente, "Crédito")
+    assert cliente.esperando_nit is True
+
+    r1 = gate_nit(backend, cliente, "111111111")
+    assert r1.bloquear and cliente.esperando_nit is True
+    r2 = gate_nit(backend, cliente, "222222222")
+    assert r2.bloquear and cliente.esperando_nit is True
+    r3 = gate_nit(backend, cliente, "333333333")
+    # Tercer fallo: salida del bucle
+    assert not r3.bloquear
+    assert cliente.esperando_nit is False
+    assert cliente.tipo.value == "contado"
+    assert cliente.etapa.value == "ASESORIA"
+
+
 def test_gate_tipo_sin_consentimiento_no_ejecuta(backend):
     """Sin consentimiento, gate_tipo no debe ejecutarse (lo bloquea gate_consentimiento)."""
     cliente = Cliente(canal="telegram", chat_id="205", telefono="3105551001")

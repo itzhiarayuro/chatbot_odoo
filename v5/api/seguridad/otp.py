@@ -35,10 +35,20 @@ def enviar_codigo(config: Config, correo: str, codigo: str, pedido_id: str) -> b
     if not correo:
         return False
     if not (config.gmail_usuario and config.gmail_app_password):
-        log.warning(
-            "GMAIL_USUARIO/GMAIL_APP_PASSWORD no configurados — código para "
-            "%s (pedido %s): %s", correo, pedido_id, codigo,
-        )
+        # El código es un secreto de un solo uso: nunca se escribe en el log
+        # en un despliegue real (los logs de Cloud Run los ve más gente que el
+        # propio cliente). Solo en modo simulado —donde no hay correo real y la
+        # demo necesita el código a la vista— se registra en claro.
+        if config.modo_simulado:
+            log.warning(
+                "MODO_SIMULADO: código 2FA para %s (pedido %s): %s",
+                correo, pedido_id, codigo,
+            )
+        else:
+            log.warning(
+                "GMAIL_USUARIO/GMAIL_APP_PASSWORD no configurados — no se pudo "
+                "enviar el código 2FA del pedido %s", pedido_id,
+            )
         return False
 
     cuerpo = (
