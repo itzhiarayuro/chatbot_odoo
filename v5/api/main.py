@@ -29,6 +29,7 @@ from .ia.agente import Agente, MemoriaConversaciones
 from .ia.persona import construir_sistema
 from .ia.rotador import Rotador
 from .modelos import Carrito, Cliente, EstadoPedido, Mensaje, Producto
+from .pagos.wompi import validar_evento
 from .panel import PANEL_HTML
 
 log = logging.getLogger(__name__)

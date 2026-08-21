@@ -184,11 +184,22 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         "nunca la inventes ni la copies de otro pedido."
     )
 
+    if config.pago == "wompi":
+        instruccion_pago = (
+            "Ya se le envió el link de pago (Nequi, PSE o Bancolombia). "
+            "Dile que pague por ese link; en cuanto quede aprobado se le confirma solo, "
+            "no necesita mandar ninguna foto."
+        )
+    else:
+        instruccion_pago = (
+            "Ya se le envió el comprobante en PDF con los datos de pago. "
+            "Dile que cuando pague mande la foto del comprobante por el chat."
+        )
+
     return (
         f"Pedido {numero} registrado por {config.moneda}{pedido.total:g} ({detalle}). "
-        "Ya se le envió el comprobante en PDF con los datos de pago. "
-        "Dile que cuando pague mande la foto del comprobante por el chat. "
-        "No repitas el detalle completo, solo confirma en corto."
+        + instruccion_pago
+        + " No repitas el detalle completo, solo confirma en corto."
         + instruccion_direccion,
         salientes,
     )
