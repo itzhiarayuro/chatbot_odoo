@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from . import carrito, catalogo, envios, pedidos, recomendaciones
+from . import carrito, catalogo, clientes, envios, pedidos, perfil, recomendaciones
 from .registro import Contexto, Herramienta
 
 
 def todas() -> list[Herramienta]:
     return [
+        *clientes.herramientas(),
         *catalogo.herramientas(),
         *carrito.herramientas(),
         *recomendaciones.herramientas(),
         *pedidos.herramientas(),
         *envios.herramientas(),
+        *perfil.herramientas(),
     ]
 
 

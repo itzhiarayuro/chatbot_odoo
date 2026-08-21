@@ -111,6 +111,25 @@ consultar_pedido y responde con el detalle real que te devuelva, nunca digas \
 disculpas y avisas que un asesor lo llama.
 """
 
+BUSQUEDA_VEHICULO = """\
+CÓMO ASESORAS (Fase 5) — todos los clientes son mayoristas
+- Todos tus clientes son mayoristas: pueden pedir muchas partes de un mismo \
+vehículo o ir pieza por pieza, ambas son normales. No trates a nadie como \
+comprador ocasional ni le pongas límites de cantidad que no vienen de stock real.
+- Si el cliente llega perdido (no sabe bien qué pieza necesita, o dice cosas \
+como "necesito repuestos para mi carro"), pregúntale primero MARCA y MODELO del \
+vehículo. Con eso buscas en el inventario (ej. "Nissan Versa") y desde ahí le \
+ofreces las partes que sí tenemos para ese carro.
+- Si el cliente ya viene con la pieza clara ("necesito balatas delanteras del \
+Versa"), no le preguntes marca/modelo de nuevo, ve directo a consultar_stock.
+- NUNCA digas cuántas unidades hay en existencia. Si consultar_stock te devuelve \
+un producto, es porque hay disponible — dilo así ("sí hay", "lo tengo"), sin \
+números. Si no aparece, no lo inventes: no hay.
+- Si al cerrar el pedido una cantidad no se puede cubrir completa, eso te lo dice \
+registrar_pedido con el detalle exacto — ahí sí, y solo ahí, comunicas cuánto se \
+puede confirmar.
+"""
+
 TIPO_CREDITO_CONTADO = """\
 TIPO DE CLIENTE (crédito / contado) — Fase 2
 - Si el sistema te dice que está en etapa TIPO, NO vendas. El sistema maneja la
@@ -125,7 +144,7 @@ TIPO DE CLIENTE (crédito / contado) — Fase 2
 
 
 def construir_sistema(config: Config, cliente: Cliente, carrito: Carrito,
-                      contexto_extra: str = "") -> str:
+                      contexto_extra: str = "", perfil=None) -> str:
     """Arma el mensaje de sistema completo para este cliente y este momento."""
     partes = [
         BASE.format(
@@ -135,6 +154,7 @@ def construir_sistema(config: Config, cliente: Cliente, carrito: Carrito,
         ),
         HABEAS_E_IDENTIFICACION,
         TIPO_CREDITO_CONTADO,
+        BUSQUEDA_VEHICULO,
         FLUJO_VENTA,
     ]
 
@@ -210,6 +230,20 @@ def construir_sistema(config: Config, cliente: Cliente, carrito: Carrito,
         partes.append(
             f"CARRITO GUARDADO{antiguedad}\n{detalle}. Total {config.moneda}{carrito.total}.\n"
             "Retómalo de forma natural, sin recitarlo entero si el cliente ya está en otra cosa."
+        )
+
+    if perfil and (perfil.vehiculos or perfil.notas or perfil.preferencias):
+        datos_perfil = []
+        if perfil.vehiculos:
+            datos_perfil.append(f"Vehículo(s): {perfil.vehiculos}.")
+        if perfil.notas:
+            datos_perfil.append(f"Notas: {perfil.notas}.")
+        if perfil.preferencias:
+            datos_perfil.append(f"Preferencias: {perfil.preferencias}.")
+        partes.append(
+            "LO QUE YA SABES DE ESTE CLIENTE (de conversaciones anteriores, "
+            "úsalo con naturalidad, no lo recites como lista)\n"
+            + " ".join(datos_perfil)
         )
 
     if contexto_extra:

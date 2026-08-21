@@ -168,14 +168,18 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
     grupos = parsear_sinonimos(ctx.config.negocio_sinonimos)
     consulta = expandir_sinonimos(entrada.consulta, grupos)
     encontrados, exacto = buscar(ctx.backend, consulta)
+    # Fase 5: nunca se revela cuánto hay. Si no hay existencias, el producto
+    # simplemente no aparece — no se dice "AGOTADO" con el dato de que sí
+    # existe la referencia pero en 0.
+    encontrados = [p for p in encontrados if p.disponible > 0]
     if not encontrados:
-        return "No hay nada en el inventario que se parezca a eso."
+        return "No hay existencias de eso ahora mismo."
 
     moneda = ctx.config.moneda
-    lineas = []
-    for p in encontrados:
-        estado = f"{p.disponible} disponibles" if p.disponible > 0 else "AGOTADO"
-        lineas.append(f"{p.name} (ref {p.default_code}): {moneda}{p.list_price:g}, {estado}")
+    lineas = [
+        f"{p.name} (ref {p.default_code}): {moneda}{p.list_price:g}, disponible"
+        for p in encontrados
+    ]
 
     # Cuando no hubo match real, avisar al modelo para que no lo presente como
     # si fuera justo lo que pidió el cliente.
@@ -186,11 +190,7 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
         )
         return cabeza + "\n".join(lineas)
 
-    total = len(productos_disponibles(ctx.backend))
-    cola = ""
-    if entrada.consulta and total > len(encontrados):
-        cola = f"\n(Hay {total} referencias en total; estas son las que coinciden.)"
-    return "\n".join(lineas) + cola
+    return "\n".join(lineas)
 
 
 def herramientas() -> list[Herramienta]:

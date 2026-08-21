@@ -25,6 +25,7 @@ from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica
 from .config import Config
 from .flujo import gate_consentimiento, gate_kyc, gate_nit, gate_tipo, identificar
 from .herramientas import todas as todas_las_herramientas
+from .herramientas.perfil import obtener_perfil, tocar_perfil
 from .herramientas.registro import Contexto
 from .ia.agente import Agente, MemoriaConversaciones
 from .ia.persona import construir_sistema
@@ -265,10 +266,11 @@ async def chat(
     cliente.ultimo_contacto = ahora()
     backend.guardar_cliente(cliente)
 
-    # Cargar el carrito para el sistema de contexto
+    # Cargar el carrito y el perfil (Fase 4: memoria dinámica) para el sistema
     carrito = backend.leer_carrito(telefono) if telefono else Carrito(telefono="")
+    perfil = obtener_perfil(backend, cliente.id_cliente) if cliente.id_cliente else None
 
-    sistema = construir_sistema(_config, cliente, carrito)
+    sistema = construir_sistema(_config, cliente, carrito, perfil=perfil)
     contexto = Contexto(config=_config, backend=backend, cliente=cliente)
 
     identidad = cliente.identidad if cliente.identificado else (body.chat_id or body.canal)
@@ -279,6 +281,8 @@ async def chat(
         sistema=sistema,
         contexto=contexto,
     )
+
+    tocar_perfil(backend, cliente)
 
     # Avisos de herramientas (PDFs, notificaciones al vendedor) que salieron
     # de la ejecución de este turno.
