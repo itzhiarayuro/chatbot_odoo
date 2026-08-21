@@ -1,0 +1,179 @@
+{
+  "name": "01 — Canal de entrada",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message"]
+      },
+      "id": "trigger-telegram",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300],
+      "webhookId": "telegram-bot-entrada",
+      "credentials": {
+        "telegramApi": { "id": "1", "name": "Telegram Bot" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normaliza el mensaje de Telegram al formato único que la API espera.\nconst msg = $input.first().json;\nconst chat = msg.message || msg.channel_post || {};\nconst from = chat.from || {};\nconst foto = (chat.photo || []).slice(-1)[0];\n\nreturn [{\n  json: {\n    telefono: String(from.id || \"\"),\n    chat_id:  String(chat.chat?.id || from.id || \"\"),\n    canal:    \"telegram\",\n    texto:    chat.text || chat.caption || \"\",\n    imagen_b64: null   // se llena en el nodo siguiente si hay foto\n  }\n}];"
+      },
+      "id": "normalizar",
+      "name": "Normalizar mensaje",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "tiene-foto",
+              "leftValue": "={{ $json.photo }}",
+              "rightValue": "",
+              "operator": { "type": "object", "operation": "exists" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "tiene-foto",
+      "name": "¿Trae foto?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "get",
+        "fileId": "={{ ($input.first().json.message?.photo || []).slice(-1)[0]?.file_id }}"
+      },
+      "id": "get-file",
+      "name": "Obtener archivo Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [900, 200],
+      "credentials": {
+        "telegramApi": { "id": "1", "name": "Telegram Bot" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://api.telegram.org/file/bot{{ $credentials.telegramApi.accessToken }}/{{ $json.result.file_path }}",
+        "options": { "response": { "response": { "responseFormat": "file" } } }
+      },
+      "id": "download-foto",
+      "name": "Descargar foto",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const foto = $input.first().binary?.data;\nconst base = $('Normalizar mensaje').first().json;\nreturn [{\n  json: {\n    ...base,\n    imagen_b64: foto ? Buffer.from(foto.data, 'base64').toString('base64') : null\n  }\n}];"
+      },
+      "id": "adjuntar-foto",
+      "name": "Adjuntar foto al payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.API_URL }}/chat",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "x-api-key", "value": "={{ $env.API_TOKEN }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": { "timeout": 45000 }
+      },
+      "id": "llamar-api",
+      "name": "POST /chat",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.pedir_telefono }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "pedir-telefono",
+      "name": "¿Pedir teléfono?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Normalizar mensaje').first().json.chat_id }}",
+        "text": "={{ $json.respuesta }}",
+        "additionalFields": {}
+      },
+      "id": "enviar-respuesta",
+      "name": "Enviar respuesta Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [2000, 400],
+      "credentials": {
+        "telegramApi": { "id": "1", "name": "Telegram Bot" }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Normalizar mensaje').first().json.chat_id }}",
+        "text": "={{ $json.respuesta }}",
+        "additionalFields": {
+          "reply_markup": "{\"keyboard\":[[{\"text\":\"📱 Compartir mi teléfono\",\"request_contact\":true}]],\"resize_keyboard\":true,\"one_time_keyboard\":true}"
+        }
+      },
+      "id": "pedir-contacto",
+      "name": "Pedir contacto Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [2000, 200],
+      "credentials": {
+        "telegramApi": { "id": "1", "name": "Telegram Bot" }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": { "main": [[{ "node": "Normalizar mensaje", "type": "main", "index": 0 }]] },
+    "Normalizar mensaje": { "main": [[{ "node": "¿Trae foto?", "type": "main", "index": 0 }]] },
+    "¿Trae foto?": {
+      "main": [
+        [{ "node": "Obtener archivo Telegram", "type": "main", "index": 0 }],
+        [{ "node": "POST /chat", "type": "main", "index": 0 }]
+      ]
+    },
+    "Obtener archivo Telegram": { "main": [[{ "node": "Descargar foto", "type": "main", "index": 0 }]] },
+    "Descargar foto": { "main": [[{ "node": "Adjuntar foto al payload", "type": "main", "index": 0 }]] },
+    "Adjuntar foto al payload": { "main": [[{ "node": "POST /chat", "type": "main", "index": 0 }]] },
+    "POST /chat": { "main": [[{ "node": "¿Pedir teléfono?", "type": "main", "index": 0 }]] },
+    "¿Pedir teléfono?": {
+      "main": [
+        [{ "node": "Pedir contacto Telegram", "type": "main", "index": 0 }],
+        [{ "node": "Enviar respuesta Telegram", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "meta": { "description": "Recibe mensajes de Telegram → POST /chat → responde. Sin lógica de negocio." }
+}

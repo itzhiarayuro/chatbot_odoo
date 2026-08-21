@@ -1,0 +1,297 @@
+"""Todos los switches del sistema, en un solo archivo.
+
+Esta es la pieza que hace que el bot sea vendible: cambiar de canal, de backend,
+de facturación o de proveedor de IA es cambiar una variable de entorno. Ningún
+otro archivo lee `os.environ` directamente.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+
+def _txt(clave: str, defecto: str = "") -> str:
+    return (os.getenv(clave) or defecto).strip()
+
+
+def _bool(clave: str, defecto: bool = False) -> bool:
+    crudo = _txt(clave)
+    if not crudo:
+        return defecto
+    return crudo.lower() in ("1", "true", "si", "sí", "yes", "on")
+
+
+def _num(clave: str, defecto: float) -> float:
+    try:
+        return float(_txt(clave) or defecto)
+    except ValueError:
+        return defecto
+
+
+def _lista(clave: str, defecto: str = "") -> list[str]:
+    return [p.strip() for p in (_txt(clave) or defecto).split(",") if p.strip()]
+
+
+# ---------------------------------------------------------------------------
+# Proveedores de IA
+# ---------------------------------------------------------------------------
+# Todos hablan el protocolo de OpenAI (/chat/completions), así que agregar uno
+# nuevo es añadir una entrada acá y meterlo en IA_ORDEN. Nada más.
+
+CATALOGO_PROVEEDORES: dict[str, dict[str, str]] = {
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1",
+        # llama-3.3-70b-versatile fue retirado por Groq (404 confirmado en
+        # producción, todas las llamadas fallaban antes de rotar). gpt-oss-120b
+        # sí existe, soporta tool-calling y ya está probado (mismo modelo que
+        # usan groq_respaldo y cerebras).
+        "modelo": "openai/gpt-oss-120b",
+        "env_key": "GROQ_API_KEY",
+    },
+    "nvidia": {
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "modelo": "meta/llama-3.3-70b-instruct",
+        "env_key": "NVIDIA_API_KEY",
+    },
+    "groq_respaldo": {
+        "base_url": "https://api.groq.com/openai/v1",
+        "modelo": "openai/gpt-oss-120b",
+        "env_key": "GROQ_API_KEY",
+    },
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        # OpenRouter retira modelos gratis con frecuencia — si este deja de
+        # funcionar, ver modelos ":free" vigentes en https://openrouter.ai/models
+        "modelo": "openai/gpt-oss-20b:free",
+        "env_key": "OPENROUTER_API_KEY",
+    },
+    "cerebras": {
+        "base_url": "https://api.cerebras.ai/v1",
+        # llama-3.3-70b no existe en el catálogo de Cerebras (404 confirmado).
+        # gpt-oss-120b sí, y soporta tool-calling — verificado en producción.
+        "modelo": "gpt-oss-120b",
+        "env_key": "CEREBRAS_API_KEY",
+    },
+}
+
+
+@dataclass(frozen=True)
+class ProveedorIA:
+    nombre: str
+    base_url: str
+    modelo: str
+    api_key: str
+
+    @property
+    def utilizable(self) -> bool:
+        return bool(self.api_key)
+
+
+def proveedores_ia() -> list[ProveedorIA]:
+    """Devuelve los proveedores en orden de preferencia, ya con su llave.
+
+    Se omiten los que no tengan llave configurada: así el mismo `.env` sirve
+    para quien tiene tres proveedores y para quien solo tiene Groq.
+    """
+    salida: list[ProveedorIA] = []
+    for nombre in _lista("IA_ORDEN", "groq,nvidia,groq_respaldo"):
+        base = CATALOGO_PROVEEDORES.get(nombre)
+        if not base:
+            continue
+        sufijo = nombre.upper()
+        proveedor = ProveedorIA(
+            nombre=nombre,
+            base_url=_txt(f"{sufijo}_BASE_URL", base["base_url"]),
+            modelo=_txt(f"{sufijo}_MODELO", base["modelo"]),
+            api_key=_txt(base["env_key"]),
+        )
+        if proveedor.utilizable:
+            salida.append(proveedor)
+    return salida
+
+
+# ---------------------------------------------------------------------------
+# Configuración general
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Config:
+    # --- switches principales -------------------------------------------------
+    modo_simulado: bool = field(default_factory=lambda: _bool("MODO_SIMULADO", False))
+    backend: str = field(default_factory=lambda: _txt("BACKEND", "sheets").lower())
+    canal: str = field(default_factory=lambda: _txt("CANAL", "telegram").lower())
+    facturacion: str = field(default_factory=lambda: _txt("FACTURACION", "pdf").lower())
+    logistica: str = field(default_factory=lambda: _txt("LOGISTICA", "simulada").lower())
+
+    # --- negocio --------------------------------------------------------------
+    negocio_nombre: str = field(
+        default_factory=lambda: _txt("NEGOCIO_NOMBRE", "La Tienda Del Repuesto")
+    )
+    negocio_nit: str = field(default_factory=lambda: _txt("NEGOCIO_NIT", "900.000.000-0"))
+    negocio_direccion: str = field(
+        default_factory=lambda: _txt("NEGOCIO_DIRECCION", "Cra 45 #12-30, Bogotá")
+    )
+    negocio_telefono: str = field(default_factory=lambda: _txt("NEGOCIO_TELEFONO", ""))
+    # Marcas que sí se venden. Si el cliente pide otra, el bot lo dice de una
+    # vez sin buscar a ciegas.
+    negocio_marcas: str = field(default_factory=lambda: _txt("NEGOCIO_MARCAS", ""))
+    # Sinónimos para que la búsqueda no falle cuando el cliente dice el producto
+    # distinto a como está escrito en el catálogo. Grupos separados por ";",
+    # términos por ",". Si la consulta toca cualquier término del grupo, se
+    # agregan los demás antes de buscar. El default está calibrado con el
+    # catálogo Hyundai/Kia (p.ej. "HD" en los nombres = Hyundai; las pastillas
+    # de freno están como "ANTIRUIDO ... PASTILLA", no "balata").
+    negocio_sinonimos: str = field(
+        default_factory=lambda: _txt(
+            "NEGOCIO_SINONIMOS",
+            "hyundai,hd;"
+            "balata,balatas,pastilla,pastillas,antiruido;"
+            "aceite,lubricante;"
+            "refrigerante,liquido,anticongelante,coolant;"
+            "amortiguador,amortiguadores,shock;"
+            "delantero,del,delantera,adelante;"
+            "trasero,tras,trasera,atras",
+        )
+    )
+    # Datos que el bot puede responder sin herramientas (evitan que invente o
+    # que dé vueltas). Todos vacíos por defecto = no se inyectan al prompt.
+    negocio_zona_entrega: str = field(default_factory=lambda: _txt("NEGOCIO_ZONA_ENTREGA", ""))
+    negocio_horario: str = field(default_factory=lambda: _txt("NEGOCIO_HORARIO", ""))
+    negocio_tiempo_entrega: str = field(default_factory=lambda: _txt("NEGOCIO_TIEMPO_ENTREGA", ""))
+    negocio_metodos_pago: str = field(default_factory=lambda: _txt("NEGOCIO_METODOS_PAGO", ""))
+    negocio_envio: str = field(default_factory=lambda: _txt("NEGOCIO_ENVIO", ""))
+    negocio_garantia: str = field(default_factory=lambda: _txt("NEGOCIO_GARANTIA", ""))
+    negocio_nota: str = field(default_factory=lambda: _txt("NEGOCIO_NOTA", ""))
+    moneda: str = field(default_factory=lambda: _txt("MONEDA", "$"))
+    iva_pct: float = field(default_factory=lambda: _num("IVA_PCT", 0))
+    factura_leyenda: str = field(
+        default_factory=lambda: _txt(
+            "FACTURA_LEYENDA",
+            "Documento de soporte comercial. No es factura electrónica DIAN.",
+        )
+    )
+    datos_pago: str = field(
+        default_factory=lambda: _txt(
+            "DATOS_PAGO", "Nequi 300 000 0000 a nombre de Refaccionaria de Autopartes"
+        )
+    )
+
+    # --- vendedor -------------------------------------------------------------
+    vendedor_destino: str = field(default_factory=lambda: _txt("VENDEDOR_DESTINO", ""))
+    vendedor_canal: str = field(
+        default_factory=lambda: _txt("VENDEDOR_CANAL", "").lower()
+    )
+
+    # --- pagos ----------------------------------------------------------------
+    pago_autovalidar: bool = field(
+        default_factory=lambda: _bool("PAGO_AUTOVALIDAR", True)
+    )
+    pago_leer_comprobante: bool = field(
+        default_factory=lambda: _bool("PAGO_LEER_COMPROBANTE", False)
+    )
+    pago_modelo_vision: str = field(
+        default_factory=lambda: _txt(
+            "PAGO_MODELO_VISION", "meta-llama/llama-4-scout-17b-16e-instruct"
+        )
+    )
+    pago_tolerancia: float = field(default_factory=lambda: _num("PAGO_TOLERANCIA", 0.02))
+
+    # --- logística de demo ----------------------------------------------------
+    demo_minutos_entrega: float = field(
+        default_factory=lambda: _num("DEMO_MINUTOS_ENTREGA", 10)
+    )
+    origen_lat: float = field(default_factory=lambda: _num("ORIGEN_LAT", 4.648_620))
+    origen_lng: float = field(default_factory=lambda: _num("ORIGEN_LNG", -74.062_300))
+    destino_lat: float = field(default_factory=lambda: _num("DESTINO_LAT", 4.710_989))
+    destino_lng: float = field(default_factory=lambda: _num("DESTINO_LNG", -74.072_092))
+    transportadora: str = field(
+        default_factory=lambda: _txt("TRANSPORTADORA", "Mensajería Express")
+    )
+
+    # --- proactivo ------------------------------------------------------------
+    proactivo_activo: bool = field(default_factory=lambda: _bool("PROACTIVO_ACTIVO", True))
+    proactivo_carrito_horas: float = field(
+        default_factory=lambda: _num("PROACTIVO_CARRITO_HORAS", 2)
+    )
+    proactivo_cotizacion_horas: float = field(
+        default_factory=lambda: _num("PROACTIVO_COTIZACION_HORAS", 24)
+    )
+    proactivo_max_por_cliente: int = field(
+        default_factory=lambda: int(_num("PROACTIVO_MAX_POR_CLIENTE", 2))
+    )
+    # WhatsApp solo permite escribir libre dentro de 24 h desde el último mensaje
+    # del cliente. Fuera de esa ventana hay que usar plantillas aprobadas por Meta.
+    whatsapp_ventana_horas: float = field(
+        default_factory=lambda: _num("WHATSAPP_VENTANA_HORAS", 24)
+    )
+    whatsapp_plantilla_seguimiento: str = field(
+        default_factory=lambda: _txt("WHATSAPP_PLANTILLA_SEGUIMIENTO", "seguimiento_pedido")
+    )
+
+    # --- IA -------------------------------------------------------------------
+    ia_temperatura: float = field(default_factory=lambda: _num("IA_TEMPERATURA", 0.6))
+    ia_max_tokens: int = field(default_factory=lambda: int(_num("IA_MAX_TOKENS", 900)))
+    ia_timeout_s: float = field(default_factory=lambda: _num("IA_TIMEOUT_S", 30))
+    ia_max_iteraciones: int = field(
+        default_factory=lambda: int(_num("IA_MAX_ITERACIONES", 6))
+    )
+    ia_turnos_memoria: int = field(
+        default_factory=lambda: int(_num("IA_TURNOS_MEMORIA", 12))
+    )
+    ia_fallos_para_abrir: int = field(
+        default_factory=lambda: int(_num("IA_FALLOS_PARA_ABRIR", 3))
+    )
+    ia_segundos_castigo: float = field(
+        default_factory=lambda: _num("IA_SEGUNDOS_CASTIGO", 120)
+    )
+
+    # --- Google Sheets --------------------------------------------------------
+    sheets_documento_id: str = field(
+        default_factory=lambda: _txt("SHEETS_DOCUMENTO_ID", "")
+    )
+    sheets_credenciales_json: str = field(
+        default_factory=lambda: _txt("SHEETS_CREDENCIALES_JSON", "")
+    )
+
+    # --- Odoo (cuando el cliente compre el plan de pago) ----------------------
+    odoo_url: str = field(default_factory=lambda: _txt("ODOO_URL", ""))
+    odoo_db: str = field(default_factory=lambda: _txt("ODOO_DB", ""))
+    odoo_usuario: str = field(default_factory=lambda: _txt("ODOO_USUARIO", ""))
+    odoo_password: str = field(default_factory=lambda: _txt("ODOO_PASSWORD", ""))
+
+    # --- facturación externa (Siigo, Alegra, Factus, el que tenga el cliente) --
+    factura_externa_url: str = field(
+        default_factory=lambda: _txt("FACTURA_EXTERNA_URL", "")
+    )
+    factura_externa_token: str = field(
+        default_factory=lambda: _txt("FACTURA_EXTERNA_TOKEN", "")
+    )
+
+    # --- salida hacia n8n -----------------------------------------------------
+    n8n_notificar_url: str = field(default_factory=lambda: _txt("N8N_NOTIFICAR_URL", ""))
+    n8n_notificar_token: str = field(
+        default_factory=lambda: _txt("N8N_NOTIFICAR_TOKEN", "")
+    )
+    api_token: str = field(default_factory=lambda: _txt("API_TOKEN", ""))
+
+    def __post_init__(self) -> None:
+        # En modo simulado nada externo debe intentar conectarse.
+        if self.modo_simulado:
+            self.backend = "memoria"
+
+    @property
+    def proveedores(self) -> list[ProveedorIA]:
+        return proveedores_ia()
+
+
+_config: Config | None = None
+
+
+def obtener_config(recargar: bool = False) -> Config:
+    """Config global. `recargar=True` la vuelve a leer del entorno (tests)."""
+    global _config
+    if _config is None or recargar:
+        _config = Config()
+    return _config

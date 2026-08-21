@@ -1,0 +1,76 @@
+"""Cómo se declara una herramienta y qué recibe cuando se ejecuta."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from pydantic import BaseModel
+
+from ..backends.base import Backend
+from ..config import Config
+from ..modelos import Cliente, Mensaje
+
+
+@dataclass
+class Contexto:
+    """Todo lo que una herramienta puede necesitar.
+
+    El teléfono sale de acá, NUNCA de los argumentos que propone el modelo. Esa
+    es la garantía de que un cliente no puede ver el carrito de otro ni por
+    error ni a propósito.
+    """
+
+    config: Config
+    backend: Backend
+    cliente: Cliente
+    # Mensajes para el vendedor u otros destinatarios que las herramientas generan.
+    avisos: list[Mensaje] = field(default_factory=list)
+
+    @property
+    def telefono(self) -> str:
+        return self.cliente.telefono
+
+    @property
+    def canal(self) -> str:
+        return self.cliente.canal
+
+    @property
+    def destino(self) -> str:
+        return self.cliente.chat_id or self.cliente.telefono
+
+    def exige_telefono(self) -> str | None:
+        """Devuelve el texto a responder si falta el teléfono, o None si hay."""
+        if self.cliente.identificado:
+            return None
+        return (
+            "Para esto necesito el teléfono del cliente y todavía no lo tenemos. "
+            "Responde empezando con [PEDIR_TELEFONO] y pídeselo en una frase corta."
+        )
+
+
+# Una herramienta recibe su entrada validada y el contexto, y devuelve o bien
+# un texto para la IA, o bien (texto, [mensajes que hay que enviar]).
+Ejecutor = Callable[[BaseModel, Contexto], Any]
+
+
+@dataclass
+class Herramienta:
+    nombre: str
+    descripcion: str
+    esquema: type[BaseModel]
+    ejecutar: Ejecutor
+
+    def como_esquema_openai(self) -> dict:
+        esquema = self.esquema.model_json_schema()
+        esquema.pop("title", None)
+        for propiedad in (esquema.get("properties") or {}).values():
+            propiedad.pop("title", None)
+        return {
+            "type": "function",
+            "function": {
+                "name": self.nombre,
+                "description": self.descripcion,
+                "parameters": esquema,
+            },
+        }

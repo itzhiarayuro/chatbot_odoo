@@ -1,0 +1,186 @@
+{
+  "name": "02 — Enviar mensaje (switch Telegram/WhatsApp)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "enviar-mensaje",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-entrada",
+      "name": "Webhook entrada",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "enviar-mensaje"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.body.canal }}",
+              "rightValue": "telegram",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "switch-canal",
+      "name": "¿Telegram o WhatsApp?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.body.tipo }}",
+              "rightValue": "documento",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "tipo-telegram",
+      "name": "¿Texto o documento? (Telegram)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [680, 200]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Webhook entrada').first().json.body.destino }}",
+        "text": "={{ $('Webhook entrada').first().json.body.texto }}",
+        "additionalFields": {}
+      },
+      "id": "telegram-texto",
+      "name": "Telegram — Texto",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [900, 100],
+      "credentials": {
+        "telegramApi": { "id": "1", "name": "Telegram Bot" }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "toBinary",
+        "sourceProperty": "body.archivo_b64",
+        "options": {}
+      },
+      "id": "telegram-doc-binario",
+      "name": "Convert to File",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [900, 280]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendDocument",
+        "chatId": "={{ $('Webhook entrada').first().json.body.destino }}",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "fileName": "={{ $('Webhook entrada').first().json.body.archivo_nombre }}",
+        "additionalFields": {
+          "caption": "={{ $('Webhook entrada').first().json.body.texto }}"
+        }
+      },
+      "id": "telegram-doc",
+      "name": "Telegram — Documento",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1100, 280],
+      "credentials": {
+        "telegramApi": { "id": "1", "name": "Telegram Bot" }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.body.tipo }}",
+              "rightValue": "documento",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "tipo-whatsapp",
+      "name": "¿Texto o documento? (WhatsApp)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [680, 420]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Enviar texto libre a WhatsApp vía Meta Cloud API.\n// Reemplazar por el nodo WhatsApp cuando n8n lo soporte nativamente.\nconst body = $('Webhook entrada').first().json.body;\nreturn [{ json: { canal: 'whatsapp', destino: body.destino, texto: body.texto, ok: true } }];"
+      },
+      "id": "whatsapp-texto",
+      "name": "WhatsApp — Texto (stub)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 380]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Enviar documento a WhatsApp.\n// La API de WhatsApp requiere subir el archivo primero y luego enviar el media_id.\n// Este stub muestra dónde conectar esa lógica.\nconst body = $('Webhook entrada').first().json.body;\nreturn [{ json: { canal: 'whatsapp', destino: body.destino, archivo: body.archivo_nombre, ok: true } }];"
+      },
+      "id": "whatsapp-doc",
+      "name": "WhatsApp — Documento (stub)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 540]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\":true}"
+      },
+      "id": "responder-ok",
+      "name": "Responder OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1120, 300]
+    }
+  ],
+  "connections": {
+    "Webhook entrada": { "main": [[{ "node": "¿Telegram o WhatsApp?", "type": "main", "index": 0 }]] },
+    "¿Telegram o WhatsApp?": {
+      "main": [
+        [{ "node": "¿Texto o documento? (Telegram)", "type": "main", "index": 0 }],
+        [{ "node": "¿Texto o documento? (WhatsApp)", "type": "main", "index": 0 }]
+      ]
+    },
+    "¿Texto o documento? (Telegram)": {
+      "main": [
+        [{ "node": "Telegram — Texto", "type": "main", "index": 0 }],
+        [{ "node": "Convert to File", "type": "main", "index": 0 }]
+      ]
+    },
+    "Convert to File": {
+      "main": [[{ "node": "Telegram — Documento", "type": "main", "index": 0 }]]
+    },
+    "¿Texto o documento? (WhatsApp)": {
+      "main": [
+        [{ "node": "WhatsApp — Texto (stub)", "type": "main", "index": 0 }],
+        [{ "node": "WhatsApp — Documento (stub)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Telegram — Texto": { "main": [[{ "node": "Responder OK", "type": "main", "index": 0 }]] },
+    "Telegram — Documento": { "main": [[{ "node": "Responder OK", "type": "main", "index": 0 }]] },
+    "WhatsApp — Texto (stub)": { "main": [[{ "node": "Responder OK", "type": "main", "index": 0 }]] },
+    "WhatsApp — Documento (stub)": { "main": [[{ "node": "Responder OK", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "meta": {
+    "description": "Switch Telegram/WhatsApp. Recibe del notificador de la API y entrega al canal correcto. Portado de v3 — sin lógica de negocio."
+  }
+}

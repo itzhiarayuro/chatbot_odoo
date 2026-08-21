@@ -1,0 +1,538 @@
+"""Punto de entrada de la API.
+
+Todos los endpoints que n8n y Cloud Scheduler pueden llamar:
+  POST /chat                  mensaje entrante de cualquier canal
+  POST /pagos/comprobante     foto del pago (base64) + pedido_id opcional
+  POST /logistica/tick        avanza todos los envíos vivos (idempotente)
+  POST /stock/sync            n8n avisa que el stock cambió en Odoo
+  GET  /health                Cloud Run / balanceador lo sondea cada 30 s
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Header, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
+
+from .backends import construir_backend, obtener_backend
+from .canales.notificador import Notificador
+from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica
+from .config import Config
+from .herramientas import todas as todas_las_herramientas
+from .herramientas.registro import Contexto
+from .ia.agente import Agente, MemoriaConversaciones
+from .ia.persona import construir_sistema
+from .ia.rotador import Rotador
+from .modelos import Carrito, Cliente, EstadoPedido, Mensaje, Producto
+from .panel import PANEL_HTML
+
+log = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s — %(message)s")
+
+# ---------------------------------------------------------------------------
+# Estado global del proceso
+# ---------------------------------------------------------------------------
+
+_config: Config
+_memoria: MemoriaConversaciones
+_agente: Agente
+_notificador: Notificador | None = None
+
+# --- buffer de sincronización de stock -------------------------------------
+# Odoo manda un webhook por producto (~200 por ciclo). Escribir a Sheets en
+# cada uno desborda la cuota (60/min) y crea condiciones de carrera. En vez de
+# eso, acumulamos aquí y escribimos el catálogo completo de una sola vez con un
+# debounce corto: la ráfaga entera se colapsa en 1 lectura + 1 escritura.
+_stock_pendiente: dict[str, "Producto"] = {}
+_flush_task: asyncio.Task | None = None
+_buffer_lock: asyncio.Lock | None = None  # se crea en el ciclo de vida
+_STOCK_DEBOUNCE_S = 8.0
+_STOCK_TOPE_BUFFER = 100
+
+# --- catálogo caliente en memoria ------------------------------------------
+# Leer miles de productos de Sheets en vivo tarda 1-5 s. Un refresco periódico
+# en segundo plano mantiene el caché del backend caliente, para que las
+# búsquedas del chat lean de memoria en vez de esperar a Sheets cada vez.
+_refresco_task: asyncio.Task | None = None
+_CATALOGO_REFRESCO_S = 15.0
+
+
+@asynccontextmanager
+async def _ciclo_de_vida(_app: FastAPI):
+    global _config, _memoria, _agente, _notificador, _buffer_lock, _refresco_task
+
+    _config = Config()
+    construir_backend(_config)
+    # Usa la MISMA instancia singleton que los endpoints (obtener_backend), para
+    # que el precalentamiento y el refresco de caché beneficien a las búsquedas
+    # reales del chat y no a una instancia paralela descartada.
+    backend = obtener_backend()
+    _buffer_lock = asyncio.Lock()
+
+    rotador = Rotador(config=_config)
+    _memoria = MemoriaConversaciones(turnos_max=_config.ia_turnos_memoria)
+    herramientas = todas_las_herramientas()
+    _agente = Agente(rotador, herramientas, _memoria, _config)
+
+    if _config.n8n_notificar_url:
+        _notificador = Notificador(_config.n8n_notificar_url)
+        log.info("Notificador apuntando a %s", _config.n8n_notificar_url)
+    else:
+        log.warning("N8N_NOTIFICAR_URL no configurada — los mensajes proactivos no saldrán")
+
+    # Precalienta el catálogo para que el primer chat no pague la lectura lenta
+    # de Sheets, y arranca el refresco periódico en segundo plano.
+    try:
+        await asyncio.to_thread(backend.refrescar_cache)
+    except Exception:
+        log.warning("No se pudo precargar el catálogo al arrancar", exc_info=True)
+    _refresco_task = asyncio.create_task(_refrescar_catalogo(backend))
+
+    yield
+
+    # Flush final: no perder lo que quedó en el buffer al apagar.
+    if _refresco_task:
+        _refresco_task.cancel()
+    if _stock_pendiente:
+        await _flush_stock(obtener_backend())
+    if _notificador:
+        await _notificador.aclose()
+
+
+async def _refrescar_catalogo(backend) -> None:
+    """Mantiene caliente el caché del catálogo en segundo plano: cada
+    `_CATALOGO_REFRESCO_S` segundos relee el catálogo del backend, de modo que
+    las búsquedas del chat leen de memoria (microsegundos) en vez de pegarle a
+    Sheets en vivo (1-5 s con miles de productos)."""
+    while True:
+        try:
+            await asyncio.sleep(_CATALOGO_REFRESCO_S)
+            await asyncio.to_thread(backend.refrescar_cache)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            log.warning("Refresco de catálogo falló; se reintenta", exc_info=True)
+
+
+app = FastAPI(
+    title="Chatbot Odoo v4",
+    description="Motor de ventas — n8n es solo la tubería",
+    version="4.0.0",
+    lifespan=_ciclo_de_vida,
+)
+
+# ---------------------------------------------------------------------------
+# Modelos de request / response
+# ---------------------------------------------------------------------------
+
+
+class EntradaChat(BaseModel):
+    telefono: str = ""
+    texto: str = ""
+    canal: str = "telegram"
+    chat_id: str = ""
+    imagen_b64: str | None = None
+
+
+class ItemStock(BaseModel):
+    default_code: str
+    name: str = ""
+    list_price: float = 0.0
+    qty_available: float = 0.0
+
+
+class EntradaStockSync(BaseModel):
+    productos: list[ItemStock] = Field(default_factory=list)
+
+
+class EntradaComprobante(BaseModel):
+    telefono: str
+    pedido_id: str = ""
+    imagen_b64: str = ""
+    referencia: str = ""
+    canal: str = "telegram"
+
+
+class EntradaAprobarPago(BaseModel):
+    pedido_id: str
+
+
+class SalidaChat(BaseModel):
+    respuesta: str
+    pedir_telefono: bool = False
+    ms: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Autenticación mínima
+# ---------------------------------------------------------------------------
+
+
+def _verificar_token(x_api_key: str | None) -> None:
+    if not _config.api_token:
+        return
+    if x_api_key != _config.api_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Token inválido")
+
+
+# ---------------------------------------------------------------------------
+# /health
+# ---------------------------------------------------------------------------
+
+
+@app.get("/health", tags=["sistema"])
+async def health():
+    return {"ok": True, "version": "4.0.0"}
+
+
+# ---------------------------------------------------------------------------
+# /chat
+# ---------------------------------------------------------------------------
+
+
+@app.post("/chat", response_model=SalidaChat, tags=["chat"])
+async def chat(
+    body: EntradaChat,
+    x_api_key: str | None = Header(default=None),
+):
+    _verificar_token(x_api_key)
+    t0 = time.monotonic()
+
+    backend = obtener_backend()
+
+    # Reconstruir (o crear) el cliente a partir del backend
+    telefono = (body.telefono or "").strip()
+    cliente = backend.obtener_cliente_por_telefono(telefono) if telefono else None
+    if not cliente:
+        cliente = Cliente(
+            telefono=telefono,
+            canal=body.canal,
+            chat_id=body.chat_id or telefono,
+        )
+
+    # Actualizar canal y chat_id si cambiaron
+    cliente.canal = body.canal
+    if body.chat_id:
+        cliente.chat_id = body.chat_id
+
+    # Cargar el carrito para el sistema de contexto
+    carrito = backend.leer_carrito(telefono) if telefono else Carrito(telefono="")
+
+    sistema = construir_sistema(_config, cliente, carrito)
+    contexto = Contexto(config=_config, backend=backend, cliente=cliente)
+
+    identidad = cliente.identidad if cliente.identificado else (body.chat_id or body.canal)
+
+    resultado = await _agente.responder(
+        identidad=identidad,
+        texto_usuario=body.texto or "(imagen)",
+        sistema=sistema,
+        contexto=contexto,
+    )
+
+    # Avisos de herramientas (PDFs, notificaciones al vendedor) que salieron
+    # de la ejecución de este turno.
+    if contexto.avisos and _notificador:
+        await _notificador.enviar_todos(contexto.avisos)
+
+    # Si vino una foto y hay pedido pendiente, procesarla como comprobante.
+    if body.imagen_b64 and not resultado.pedir_telefono and telefono:
+        pedido = pedido_pendiente_de_pago(backend, telefono)
+        if pedido:
+            _, mensajes_pago = await procesar_pago(
+                _config, backend, pedido,
+                referencia="foto-comprobante",
+                aprobado=_config.pago_autovalidar,
+            )
+            if _notificador:
+                await _notificador.enviar_todos(mensajes_pago)
+
+    ms = int((time.monotonic() - t0) * 1000)
+    return SalidaChat(
+        respuesta=resultado.texto,
+        pedir_telefono=resultado.pedir_telefono,
+        ms=ms,
+    )
+
+
+# ---------------------------------------------------------------------------
+# /pagos/comprobante
+# ---------------------------------------------------------------------------
+
+
+@app.post("/pagos/comprobante", tags=["pagos"])
+async def comprobante_pago(
+    body: EntradaComprobante,
+    x_api_key: str | None = Header(default=None),
+):
+    """n8n baja la foto del pago y la manda acá como base64."""
+    _verificar_token(x_api_key)
+
+    backend = obtener_backend()
+    pedido = pedido_pendiente_de_pago(backend, body.telefono, body.pedido_id)
+    if not pedido:
+        return {"ok": False, "detalle": "No hay pedido pendiente de pago para ese número"}
+
+    pedido_act, mensajes = await procesar_pago(
+        _config, backend, pedido,
+        referencia=body.referencia or "foto-comprobante",
+        aprobado=_config.pago_autovalidar,
+    )
+
+    if _notificador:
+        await _notificador.enviar_todos(mensajes)
+
+    return {
+        "ok": True,
+        "pedido_id": pedido_act.pedido_id,
+        "estado": pedido_act.estado.value,
+        "mensajes_enviados": len(mensajes),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Panel del vendedor: ver pagos por aprobar y aprobarlos con un clic
+# ---------------------------------------------------------------------------
+
+# Estados que el vendedor todavía puede aprobar desde el panel.
+_ESTADOS_APROBABLES = (EstadoPedido.PENDIENTE_PAGO, EstadoPedido.PAGO_EN_REVISION)
+
+
+@app.get("/panel", response_class=HTMLResponse, tags=["pagos"])
+async def panel():
+    """HTML del panel del vendedor. Lo sirve la propia API (mismo origen), así
+    no hay hosting aparte ni CORS. Los datos van por endpoints con token."""
+    return HTMLResponse(PANEL_HTML)
+
+
+@app.get("/pagos/pendientes", tags=["pagos"])
+async def pagos_pendientes(x_api_key: str | None = Header(default=None)):
+    """Pedidos esperando aprobación de pago, el más reciente primero."""
+    _verificar_token(x_api_key)
+    backend = obtener_backend()
+    moneda = _config.moneda
+
+    pedidos = [
+        p for p in backend.listar_pedidos() if p.estado in _ESTADOS_APROBABLES
+    ]
+    pedidos.sort(key=lambda p: p.creado_en, reverse=True)
+
+    return {
+        "pedidos": [
+            {
+                "pedido_id": p.pedido_id,
+                "cliente": p.cliente,
+                "telefono": p.telefono,
+                "estado": p.estado.value,
+                "detalle": "\n".join(f"{l.qty} x {l.name}" for l in p.lineas),
+                "total": f"{p.total:g}",
+                "moneda": moneda,
+            }
+            for p in pedidos
+        ]
+    }
+
+
+@app.post("/pagos/aprobar", tags=["pagos"])
+async def aprobar_pago(
+    body: EntradaAprobarPago,
+    x_api_key: str | None = Header(default=None),
+):
+    """El vendedor aprueba el pago: la API factura, despacha y le manda la
+    factura al cliente. Reusa el mismo camino que la autovalidación de demo."""
+    _verificar_token(x_api_key)
+
+    backend = obtener_backend()
+    pedido = backend.obtener_pedido(body.pedido_id)
+    if not pedido:
+        return {"ok": False, "detalle": "No existe ese pedido"}
+    if pedido.estado not in _ESTADOS_APROBABLES:
+        return {
+            "ok": False,
+            "detalle": f"El pedido ya está en {pedido.estado.value}, no se puede aprobar.",
+        }
+
+    pedido_act, mensajes = await procesar_pago(
+        _config, backend, pedido,
+        referencia=pedido.pago_referencia or "aprobado-panel",
+        aprobado=True,
+    )
+
+    if _notificador:
+        await _notificador.enviar_todos(mensajes)
+
+    return {
+        "ok": True,
+        "pedido_id": pedido_act.pedido_id,
+        "estado": pedido_act.estado.value,
+        "factura": pedido_act.factura_numero,
+    }
+
+
+# ---------------------------------------------------------------------------
+# /logistica/tick
+# ---------------------------------------------------------------------------
+
+
+@app.post("/logistica/tick", tags=["logística"])
+async def logistica_tick(
+    _body: dict | None = None,
+    x_api_key: str | None = Header(default=None),
+):
+    """Cloud Scheduler (o n8n) lo llama cada minuto.
+
+    Avanza todos los envíos vivos y empuja los avisos a n8n.
+    Es idempotente: si pierde un tick, el siguiente se pone al día.
+    """
+    _verificar_token(x_api_key)
+
+    backend = obtener_backend()
+    mensajes = tick_logistica(_config, backend)
+
+    if _notificador and mensajes:
+        enviados = await _notificador.enviar_todos(mensajes)
+        log.info("tick logística: %d avisos, %d enviados", len(mensajes), enviados)
+
+    return {"ok": True, "avisos": len(mensajes)}
+
+
+# ---------------------------------------------------------------------------
+# /stock/sync — buffer + flush por lotes (ver estado global arriba)
+# ---------------------------------------------------------------------------
+
+
+def _mezclar_catalogo(
+    actuales: list[Producto], pendientes: dict[str, Producto]
+) -> list[Producto]:
+    """Une el catálogo actual con los productos pendientes, deduplicado por
+    `default_code` (los pendientes ganan). Función pura: sin I/O, testeable."""
+    fusion = {p.default_code: p for p in actuales}
+    fusion.update(pendientes)
+    return list(fusion.values())
+
+
+def _escribir_flush(backend, pendientes: dict[str, Producto]) -> int:
+    """Parte síncrona del flush (corre en un hilo aparte porque el cliente de
+    Sheets es bloqueante). Lee el catálogo, mezcla y reescribe todo de una vez.
+    Como reconstruye por `default_code`, colapsa cualquier fila duplicada."""
+    fusionado = _mezclar_catalogo(backend.listar_productos(), pendientes)
+    backend.reemplazar_productos(fusionado)
+    return len(fusionado)
+
+
+async def _flush_stock(backend) -> None:
+    """Vuelca el buffer a una sola escritura. Idempotente: si no hay nada
+    pendiente, no toca Sheets."""
+    assert _buffer_lock is not None
+    async with _buffer_lock:
+        if not _stock_pendiente:
+            return
+        pendientes = dict(_stock_pendiente)
+        _stock_pendiente.clear()
+    try:
+        total = await asyncio.to_thread(_escribir_flush, backend, pendientes)
+        log.info(
+            "flush stock: %d productos volcados (catálogo: %d)",
+            len(pendientes), total,
+        )
+    except Exception:
+        # No perder los pendientes si Sheets falla: se reencolan para el
+        # próximo intento (el siguiente webhook o el cierre del proceso).
+        async with _buffer_lock:
+            for code, prod in pendientes.items():
+                _stock_pendiente.setdefault(code, prod)
+        log.exception("flush stock falló — %d productos reencolados", len(pendientes))
+
+
+async def _flush_tras_pausa(backend) -> None:
+    try:
+        await asyncio.sleep(_STOCK_DEBOUNCE_S)
+    except asyncio.CancelledError:
+        return
+    await _flush_stock(backend)
+
+
+@app.post("/stock/sync", tags=["sistema"])
+async def stock_sync(
+    request: Request,
+    x_api_key: str | None = Header(default=None),
+    api_key: str | None = None,
+):
+    # Odoo Online (plan free) no siempre permite mandar headers personalizados
+    # desde el webhook nativo — se acepta la clave también por query string.
+    _verificar_token(x_api_key or api_key)
+    backend = obtener_backend()
+
+    crudo = await request.json()
+    # Odoo puede mandar un producto suelto, una lista, o {"productos": [...]}.
+    if isinstance(crudo, list):
+        items = crudo
+    elif isinstance(crudo, dict) and isinstance(crudo.get("productos"), list):
+        items = crudo["productos"]
+    elif isinstance(crudo, dict) and crudo:
+        items = [crudo]
+    else:
+        items = []
+
+    entrantes: list[ItemStock] = []
+    for item in items:
+        # El webhook nativo de Odoo a veces envuelve los campos bajo "record".
+        if isinstance(item, dict) and isinstance(item.get("record"), dict):
+            item = item["record"]
+        try:
+            entrantes.append(ItemStock.model_validate(item))
+        except Exception as e:
+            log.warning("Item de /stock/sync no reconocido: %r — error: %s", item, e)
+
+    if items and not entrantes:
+        log.warning("stock/sync: 0 productos reconocidos. Payload crudo: %r", crudo)
+
+    # Encolar en el buffer en vez de escribir a Sheets. La escritura real la
+    # hace el flush diferido (un solo lote por ráfaga de Odoo).
+    global _flush_task
+    disparar_ya = False
+    if entrantes:
+        assert _buffer_lock is not None
+        async with _buffer_lock:
+            for item in entrantes:
+                _stock_pendiente[item.default_code] = Producto(
+                    default_code=item.default_code,
+                    name=item.name,
+                    list_price=item.list_price,
+                    stock_real=int(item.qty_available),
+                )
+            disparar_ya = len(_stock_pendiente) >= _STOCK_TOPE_BUFFER
+
+        if disparar_ya:
+            # El buffer creció demasiado: vuelca ya, sin esperar el debounce.
+            if _flush_task and not _flush_task.done():
+                _flush_task.cancel()
+            await _flush_stock(backend)
+        else:
+            # Reprograma el debounce: la ráfaga entera se vuelca de una vez
+            # ~_STOCK_DEBOUNCE_S segundos después del último producto.
+            if _flush_task and not _flush_task.done():
+                _flush_task.cancel()
+            _flush_task = asyncio.create_task(_flush_tras_pausa(backend))
+
+    return {"ok": True, "encolados": len(entrantes)}
+
+
+# ---------------------------------------------------------------------------
+# Errores globales
+# ---------------------------------------------------------------------------
+
+
+@app.exception_handler(Exception)
+async def _error_global(request: Request, exc: Exception):
+    log.exception("Error no manejado en %s", request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"ok": False, "detalle": "Error interno — intenta de nuevo"},
+    )
