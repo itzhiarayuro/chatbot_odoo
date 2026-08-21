@@ -297,6 +297,52 @@ async def comprobante_pago(
 
 
 # ---------------------------------------------------------------------------
+# /pagos/webhook — confirmación de pago de Wompi
+# ---------------------------------------------------------------------------
+
+
+@app.post("/pagos/webhook", tags=["pagos"])
+async def pagos_webhook(request: Request):
+    """Wompi llama acá cuando una transacción cambia de estado.
+
+    No lleva x-api-key: la autenticidad se prueba con el checksum firmado
+    (ver `pagos/wompi.validar_evento`), no con nuestro token. Responde 200
+    siempre que el evento se procesó (aunque el pago no haya sido aprobado),
+    para que Wompi no lo siga reintentando.
+    """
+    cuerpo = await request.json()
+    evento = validar_evento(_config, cuerpo)
+
+    if not evento.valido:
+        log.warning("Webhook de Wompi con checksum inválido, se descarta")
+        return JSONResponse({"ok": False, "detalle": "checksum inválido"}, status_code=400)
+
+    if not evento.aprobado:
+        log.info("Evento Wompi %s no aprobado (estado no final o rechazado)", evento.transaccion_id)
+        return {"ok": True, "procesado": False}
+
+    backend = obtener_backend()
+    pedido = backend.obtener_pedido(evento.referencia)
+    if not pedido:
+        log.warning("Webhook Wompi aprobado pero no existe el pedido %s", evento.referencia)
+        return {"ok": True, "procesado": False, "detalle": "pedido no encontrado"}
+
+    if pedido.estado in (EstadoPedido.PAGADO, EstadoPedido.FACTURADO):
+        # Reintento de Wompi sobre un pago que ya procesamos: no duplicar factura/despacho.
+        return {"ok": True, "procesado": False, "detalle": "ya estaba pagado"}
+
+    _, mensajes = await procesar_pago(
+        _config, backend, pedido,
+        referencia=evento.transaccion_id,
+        aprobado=True,
+    )
+    if _notificador:
+        await _notificador.enviar_todos(mensajes)
+
+    return {"ok": True, "procesado": True, "pedido_id": pedido.pedido_id}
+
+
+# ---------------------------------------------------------------------------
 # Panel del vendedor: ver pagos por aprobar y aprobarlos con un clic
 # ---------------------------------------------------------------------------
 

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from ..documentos import comprobante_pedido, cotizacion
 from ..modelos import EstadoPedido, LineaPedido, Mensaje, Pedido, ahora
+from ..pagos.wompi import generar_link
 from .catalogo import buscar_uno, productos_disponibles
 from .registro import Contexto, Herramienta
 
@@ -132,16 +133,26 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
     pdf, nombre = comprobante_pedido(config, pedido)
     detalle = ", ".join(f"{l.qty}x {l.name}" for l in pedido.lineas)
 
+    if config.pago == "wompi":
+        link = generar_link(config, pedido.pedido_id, pedido.total)
+        texto_pago = (
+            f"Comprobante del pedido {numero} — Total {config.moneda}{pedido.total:g}.\n"
+            f"Para pagar (Nequi, PSE o Bancolombia): {link}\n"
+            "En cuanto el pago quede aprobado, se lo confirmo automáticamente."
+        )
+    else:
+        texto_pago = (
+            f"Comprobante del pedido {numero} — Total {config.moneda}{pedido.total:g}.\n"
+            f"Para pagar: {config.datos_pago}\n"
+            "Cuando pague, mándeme la foto del comprobante por acá."
+        )
+
     salientes = [
         Mensaje(
             canal=ctx.canal,
             destino=ctx.destino,
             tipo="documento",
-            texto=(
-                f"Comprobante del pedido {numero} — Total {config.moneda}{pedido.total:g}.\n"
-                f"Para pagar: {config.datos_pago}\n"
-                "Cuando pague, mándeme la foto del comprobante por acá."
-            ),
+            texto=texto_pago,
             archivo_b64=base64.b64encode(pdf).decode("ascii"),
             archivo_nombre=nombre,
         )

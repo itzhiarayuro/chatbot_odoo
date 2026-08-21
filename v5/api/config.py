@@ -198,6 +198,23 @@ class Config:
     )
     pago_tolerancia: float = field(default_factory=lambda: _num("PAGO_TOLERANCIA", 0.02))
 
+    # --- Wompi (pasarela: Nequi + PSE + Bancolombia) ---------------------------
+    # PAGO=wompi activa el link de pago real (sandbox o producción según las
+    # llaves); si no está seteado, sigue el flujo actual de foto+comprobante.
+    pago: str = field(default_factory=lambda: _txt("PAGO", "comprobante").lower())
+    wompi_public_key: str = field(default_factory=lambda: _txt("WOMPI_PUBLIC_KEY", ""))
+    wompi_integrity_secret: str = field(
+        default_factory=lambda: _txt("WOMPI_INTEGRITY_SECRET", "")
+    )
+    wompi_events_secret: str = field(
+        default_factory=lambda: _txt("WOMPI_EVENTS_SECRET", "")
+    )
+    wompi_checkout_url: str = field(
+        default_factory=lambda: _txt(
+            "WOMPI_CHECKOUT_URL", "https://checkout.wompi.co/p/"
+        )
+    )
+
     # --- logística de demo ----------------------------------------------------
     demo_minutos_entrega: float = field(
         default_factory=lambda: _num("DEMO_MINUTOS_ENTREGA", 10)
