@@ -24,6 +24,21 @@ en el flujo de pagos/auth. Se arreglaron y commitearon:
 Deploy: revisión `chatbot-odoo-v5-00006`, 98 tests en verde, `/health` OK, `/chat`
 pide Habeas Data con el token y responde 401 sin él. **v4 (`4.0.0`) intacto.**
 
+**Flujo conversacional nuevo completado 2026-08-21 (rev `chatbot-odoo-v5-00007`,
+113 tests):** construido con 2 subagentes en paralelo sobre una base compartida.
+- Base: `Producto` con marca/modelo/categoría/año + `imagen_url`;
+  `CondicionesComerciales` cableado al backend (precio especial + bodega por
+  cliente); `api/precios.py` (`precio_para`, `calcular_flete`); `Pedido.total`
+  suma flete.
+- Catálogo: búsqueda por marca/modelo/categoría/año (filtra antes de puntuar),
+  muestra la foto del producto y el precio especial del cliente.
+- Pedido: precio especial en carrito y pedido; bodega que despacha (condiciones
+  o heurística por dirección); flete sobre el subtotal en el total (link Wompi,
+  PDF, mensaje); validación de cupo (solo crédito) → si supera el cupo remite a
+  Cartera sin registrar. Sobrepago y abono varado ya remiten a Cartera (webhook).
+- Verificado en vivo (python): cupo insuficiente rechaza, precio −8% aplicado,
+  flete 3% sumado, bodega BOG por condiciones. **v4 intacto.**
+
 **Hecho y verificado en producción** (nada más de las Fases 1-9 está construido —
 esto es únicamente scaffolding + una porción de la Fase 7):
 
