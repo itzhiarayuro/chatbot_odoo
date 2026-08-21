@@ -249,10 +249,13 @@ def test_gate_nit_invalido(backend):
     cliente = Cliente(canal="telegram", chat_id="204", telefono="3105551001")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
-    gate_tipo(backend, cliente, "Crédito")  # pide NIT
+    gate_tipo(backend, cliente, "hola")  # entra a TIPO, pregunta crédito/contado
+    gate_tipo(backend, cliente, "Crédito")  # ahora sí pide NIT
+    assert cliente.esperando_nit is True
     r = gate_nit(backend, cliente, "111111111")
     assert r.bloquear
     assert r.texto == MENSAJE_NIT_INCORRECTO
+    assert cliente.esperando_nit is True  # sigue esperando, no se limpia con NIT malo
 
 
 def test_gate_tipo_sin_consentimiento_no_ejecuta(backend):
@@ -268,7 +271,8 @@ def test_gate_tipo_idempotente_ya_en_asesoria(backend):
     cliente = Cliente(canal="telegram", chat_id="206", telefono="3105551001")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
-    gate_tipo(backend, cliente, "Crédito")
+    gate_tipo(backend, cliente, "hola")  # entra a TIPO
+    gate_tipo(backend, cliente, "Crédito")  # pide NIT
     gate_nit(backend, cliente, "900123456")
     assert cliente.etapa.value == "ASESORIA"
 

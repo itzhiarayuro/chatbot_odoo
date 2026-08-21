@@ -53,3 +53,24 @@ def test_tipo_cliente_persiste_y_no_repite_pregunta():
     cliente = backend.obtener_cliente_por_telefono("3105551003")
     assert cliente is not None
     assert cliente.etapa.value in ("KYC", "ASESORIA")
+
+
+def test_credito_pide_nit_y_lo_valida_entre_turnos():
+    """Regresión: 'Credito' y el NIT comparten etapa=TIPO. Sin una bandera
+    explícita, el turno donde el cliente escribe el NIT se malinterpretaba
+    como una respuesta inválida a '¿crédito o contado?' y el bot volvía a
+    preguntar eso en vez de validar el NIT — se vio en vivo contra el
+    servicio desplegado antes de este fix."""
+    client, backend = _cliente_de_prueba()
+    body = {"canal": "telegram", "chat_id": "turno-3", "telefono": "3105551001"}  # Carlos, crédito
+
+    client.post("/chat", json={**body, "texto": "hola"})
+    client.post("/chat", json={**body, "texto": "Acepto"})
+    client.post("/chat", json={**body, "texto": "Credito"})
+    r = client.post("/chat", json={**body, "texto": "900123456"})  # NIT real de Carlos
+
+    respuesta = r.json()["respuesta"]
+    assert "Crédito" not in respuesta or "Contado" not in respuesta  # no repreguntó tipo
+    cliente = backend.obtener_cliente_por_telefono("3105551001")
+    assert cliente.esperando_nit is False
+    assert cliente.etapa.value in ("KYC", "ASESORIA")

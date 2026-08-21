@@ -260,12 +260,15 @@ def validar_nit(backend: Backend, nit: str, cliente: Cliente) -> bool:
 def gate_tipo(
     backend: Backend, cliente: Cliente, texto_usuario: str
 ) -> ResultadoGate:
-    """Segundo filtro: define tipo de cliente y valida NIT si es crédito.
-    
-    Solo se ejecuta si ya pasó el gate de consentimiento y el cliente está identificado.
-    """
-    # Si ya pasó la etapa TIPO (está en ASESORIA o KYC), no volver a preguntar
+    """Segundo filtro: define tipo de cliente. Si elige crédito, pasa la mano
+    a `gate_nit` (bandera `esperando_nit`) en vez de validar acá — las dos
+    preguntas comparten `etapa=TIPO`, la bandera es lo único que distingue
+    "esperando crédito/contado" de "esperando el NIT"."""
     if cliente.etapa in (EtapaFlujo.ASESORIA, EtapaFlujo.KYC):
+        return ResultadoGate(bloquear=False, cliente=cliente)
+
+    if cliente.esperando_nit:
+        # Le toca el turno a gate_nit, no se vuelve a preguntar tipo.
         return ResultadoGate(bloquear=False, cliente=cliente)
 
     # Primera vez en etapa TIPO (viene de IDENTIFICACION): preguntar tipo
@@ -281,9 +284,7 @@ def gate_tipo(
             return ResultadoGate(bloquear=True, texto=MENSAJE_TIPO, cliente=cliente)
 
         if tipo == "credito":
-            # Pide NIT
-            cliente.etapa = EtapaFlujo.TIPO  # se queda en TIPO esperando NIT
-            # cliente.tipo = None ya está como flag: esperando NIT
+            cliente.esperando_nit = True
             return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_NIT, cliente=cliente)
         else:
             # Contado: avanza directo
@@ -310,8 +311,7 @@ def gate_nit(
     backend: Backend, cliente: Cliente, texto_usuario: str
 ) -> ResultadoGate:
     """Tercer filtro (solo para crédito): valida el NIT enviado."""
-    # Solo aplica si está en TIPO y eligió crédito (cliente.tipo es None como flag)
-    if cliente.etapa != EtapaFlujo.TIPO or cliente.tipo is not None:
+    if not cliente.esperando_nit:
         return ResultadoGate(bloquear=False, cliente=cliente)
 
     nit = _normalizar_nit(texto_usuario)
@@ -323,6 +323,7 @@ def gate_nit(
         ficha = resolver_ficha(backend, cliente)
         if ficha:
             aplicar_ficha(cliente, ficha)
+        cliente.esperando_nit = False
         if cliente.estado_cliente.value == "bloqueado":
             texto = MENSAJE_BLOQUEADO_CARTERA.format(saldo_deuda=cliente.saldo_deuda)
             return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
@@ -331,6 +332,7 @@ def gate_nit(
         cliente.etapa = EtapaFlujo.ASESORIA
         return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
     else:
+        # esperando_nit sigue True: el siguiente turno vuelve a intentar el NIT.
         return ResultadoGate(bloquear=True, texto=MENSAJE_NIT_INCORRECTO, cliente=cliente)
 
 
@@ -410,17 +412,32 @@ def gate_kyc(backend: Backend, cliente: Cliente, texto_usuario: str) -> Resultad
 
 
 def identificar(backend: Backend, cliente: Cliente) -> Cliente:
-    """Carga la ficha si el celular o el nombre ya están en la base."""
+    """Carga la ficha si el celular o el nombre ya están en la base.
+
+    Solo REAPLICA la ficha completa (tipo, estado, cupo…) mientras el cliente
+    todavía no pasó de IDENTIFICACION. Una vez que ya está en TIPO/KYC/
+    ASESORIA, `gate_tipo` puede haber puesto `cliente.tipo = None` a propósito
+    como bandera de "esperando que el cliente responda" (para exigir el NIT
+    incluso si la ficha ya dice crédito) — reaplicar la ficha cada turno
+    borraría esa bandera y se saltaría la validación de NIT por completo.
+    """
     ficha = resolver_ficha(backend, cliente)
-    if ficha:
+    if not ficha:
+        return cliente
+
+    ya_avanzo = cliente.id_cliente and cliente.etapa not in (
+        EtapaFlujo.CONSENTIMIENTO, EtapaFlujo.IDENTIFICACION,
+    )
+    if not ya_avanzo:
         aplicar_ficha(cliente, ficha)
         # Solo avanza CONSENTIMIENTO -> IDENTIFICACION. Nunca retrocede una
         # etapa ya alcanzada (TIPO/KYC/ASESORIA) — si no, cada turno posterior
         # reinicia el flujo y el bot repite la misma pregunta en bucle.
         if cliente.consentimiento_aceptado and cliente.etapa == EtapaFlujo.CONSENTIMIENTO:
             cliente.etapa = EtapaFlujo.IDENTIFICACION
-        cons = consentimiento_de(backend, cliente)
-        if cons and not cons.id_cliente and cliente.id_cliente:
-            cons.id_cliente = cliente.id_cliente
-            backend.guardar_consentimiento(cons)
+
+    cons = consentimiento_de(backend, cliente)
+    if cons and not cons.id_cliente and cliente.id_cliente:
+        cons.id_cliente = cliente.id_cliente
+        backend.guardar_consentimiento(cons)
     return cliente

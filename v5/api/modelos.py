@@ -155,6 +155,12 @@ class Cliente(BaseModel):
     cupo_credito: float = 0.0
     consentimiento_aceptado: bool = False
     etapa: EtapaFlujo = EtapaFlujo.CONSENTIMIENTO
+    # --- v5 Fase 2: distingue "esperando crédito/contado" de "esperando el
+    # NIT" — las dos preguntas comparten etapa=TIPO, así que sin esta bandera
+    # explícita el turno donde el cliente escribe el NIT se malinterpreta
+    # como una respuesta inválida a "crédito o contado" y el bot repregunta
+    # eso en vez de validar el NIT.
+    esperando_nit: bool = False
     # --- v5 Fase 3: KYC (preguntas de seguridad) -----------------------------
     kyc_verificado: bool = False
     kyc_campo_pendiente: str = ""
