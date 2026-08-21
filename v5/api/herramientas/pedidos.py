@@ -17,8 +17,11 @@ from pydantic import BaseModel, Field
 from datetime import timedelta
 
 from ..documentos import comprobante_pedido, cotizacion
-from ..modelos import EstadoPedido, LineaPedido, Mensaje, Pedido, ahora
+from ..flujo import MENSAJE_CUPO_INSUFICIENTE
+from ..logistica.bodegas import obtener_bodega, resolver_bodega
+from ..modelos import EstadoPedido, LineaPedido, Mensaje, Pedido, TipoCliente, ahora
 from ..pagos.wompi import generar_link
+from ..precios import calcular_flete, precio_para
 from ..seguridad.otp import enviar_codigo, expira_en, generar_codigo
 from .catalogo import buscar_uno, productos_disponibles
 from .registro import Contexto, Herramienta
@@ -51,8 +54,12 @@ class EntradaRegistrarPedido(BaseModel):
 
 
 def _lineas_desde(ctx: Contexto, items: list[ItemPedido]) -> tuple[list[LineaPedido], str]:
-    """Convierte lo pedido en líneas con precio real, o explica qué falló."""
+    """Convierte lo pedido en líneas con precio real, o explica qué falló.
+
+    El precio de cada línea es el precio del cliente (con su ajuste de
+    condiciones comerciales), no el de lista crudo."""
     catalogo = {p.default_code: p for p in productos_disponibles(ctx.backend)}
+    cond = ctx.backend.obtener_condiciones(ctx.cliente.id_cliente)
 
     if items:
         deseado: dict[str, int] = {}
@@ -86,7 +93,7 @@ def _lineas_desde(ctx: Contexto, items: list[ItemPedido]) -> tuple[list[LineaPed
                 default_code=codigo,
                 name=producto.name,
                 qty=cantidad,
-                precio_unitario=producto.list_price,
+                precio_unitario=precio_para(producto.list_price, cond),
             )
         )
 
@@ -129,6 +136,30 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         reserva_expira_en=ahora() + timedelta(hours=config.reserva_ttl_horas),
     )
 
+    # Bodega que despacha: la asignada en condiciones comerciales manda; si no
+    # hay, se resuelve por la dirección de entrega (heurística por ciudad).
+    cond = ctx.backend.obtener_condiciones(ctx.cliente.id_cliente)
+    bodega = None
+    if cond and cond.bodega_asignada:
+        bodega = obtener_bodega(cond.bodega_asignada)
+    if bodega is None:
+        bodega = resolver_bodega(pedido.direccion_entrega)
+    pedido.bodega_asignada = bodega.id_bodega
+
+    # Flete sobre el subtotal de productos. Se fija ANTES de guardar/generar el
+    # link de pago y el PDF, para que pedido.total (= subtotal + flete) sea el
+    # mismo en el cobro, el comprobante y el mensaje.
+    pedido.flete = calcular_flete(pedido.subtotal, config, bodega)
+
+    # Validación de cupo (solo crédito): el total final, ya con flete, no puede
+    # superar el cupo disponible del cliente. Contado no pasa por acá.
+    if ctx.cliente.tipo == TipoCliente.CREDITO and pedido.total > ctx.cliente.cupo_credito:
+        return MENSAJE_CUPO_INSUFICIENTE.format(
+            cupo_credito=ctx.cliente.cupo_credito,
+            total_pedido=pedido.total,
+            cartera_telefono=config.cartera_telefono,
+        )
+
     # Fase 6: 2FA por correo, solo si el cliente ya tiene correo en la ficha.
     # Sin correo no se inventa el requisito — no bloquea al que aún no lo dio.
     codigo_2fa = ""
@@ -149,16 +180,25 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
     pdf, nombre = comprobante_pedido(config, pedido)
     detalle = ", ".join(f"{l.qty}x {l.name}" for l in pedido.lineas)
 
+    # Desglose del total: solo se muestra el renglón de flete si de verdad hubo.
+    if pedido.flete > 0:
+        desglose = (
+            f"Subtotal {config.moneda}{pedido.subtotal:g} + Flete "
+            f"{config.moneda}{pedido.flete:g} = Total {config.moneda}{pedido.total:g}"
+        )
+    else:
+        desglose = f"Total {config.moneda}{pedido.total:g}"
+
     if config.pago == "wompi":
         link = generar_link(config, pedido.pedido_id, pedido.total)
         texto_pago = (
-            f"Comprobante del pedido {numero} — Total {config.moneda}{pedido.total:g}.\n"
+            f"Comprobante del pedido {numero} — {desglose}.\n"
             f"Para pagar (Nequi, PSE o Bancolombia): {link}\n"
             "En cuanto el pago quede aprobado, se lo confirmo automáticamente."
         )
     else:
         texto_pago = (
-            f"Comprobante del pedido {numero} — Total {config.moneda}{pedido.total:g}.\n"
+            f"Comprobante del pedido {numero} — {desglose}.\n"
             f"Para pagar: {config.datos_pago}\n"
             "Cuando pague, mándeme la foto del comprobante por acá."
         )
@@ -183,9 +223,12 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
     mapa = enlace_maps(pedido.direccion_entrega) if pedido.direccion_entrega else ""
 
     if config.vendedor_destino:
+        bodega_despacho = obtener_bodega(pedido.bodega_asignada)
+        nombre_bodega = bodega_despacho.nombre if bodega_despacho else pedido.bodega_asignada
         texto_vendedor = (
             f"Nuevo pedido {numero} de {pedido.cliente} ({ctx.telefono})\n"
-            f"{detalle}\nTotal {config.moneda}{pedido.total:g} — pendiente de pago."
+            f"{detalle}\n{desglose} — pendiente de pago."
+            f"\nDespacha: {nombre_bodega}"
         )
         if pedido.direccion_entrega:
             texto_vendedor += f"\nDirección: {pedido.direccion_entrega}\nVer en Maps: {mapa}"
@@ -218,8 +261,14 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
             "Dile que cuando pague mande la foto del comprobante por el chat."
         )
 
+    nota_flete = (
+        f" El total incluye flete de {config.moneda}{pedido.flete:g}."
+        if pedido.flete > 0 else ""
+    )
+
     return (
-        f"Pedido {numero} registrado por {config.moneda}{pedido.total:g} ({detalle}). "
+        f"Pedido {numero} registrado por {config.moneda}{pedido.total:g} ({detalle})."
+        + nota_flete + " "
         + instruccion_pago
         + " No repitas el detalle completo, solo confirma en corto."
         + instruccion_direccion,

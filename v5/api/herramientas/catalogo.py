@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from ..backends.base import Backend
 from ..modelos import ESTADOS_QUE_RESERVAN, Producto
+from ..precios import precio_para
 from .registro import Contexto, Herramienta
 
 # Por debajo de esto no es un resultado, es ruido.
@@ -127,12 +128,45 @@ def expandir_sinonimos(consulta: str, grupos: list[set[str]]) -> str:
     return f"{consulta} {' '.join(sorted(extra))}"
 
 
+def _coincide_campo(valor_producto: str, filtro: str) -> bool:
+    """Match normalizado y tolerante para marca/modelo/categoría. Un filtro
+    vacío no filtra; un filtro con valor exige que el producto traiga ese dato
+    (si el producto no lo tiene cargado, no puede afirmarse que coincide)."""
+    f = normalizar(filtro)
+    if not f:
+        return True
+    v = normalizar(valor_producto)
+    if not v:
+        return False
+    return f in v or v in f
+
+
+def _filtrar_por_vehiculo(
+    productos: list[Producto], marca: str, modelo: str, categoria: str, anio: int
+) -> list[Producto]:
+    return [
+        p for p in productos
+        if _coincide_campo(p.marca, marca)
+        and _coincide_campo(p.modelo, modelo)
+        and _coincide_campo(p.categoria, categoria)
+        and p.aplica_para_anio(anio)
+    ]
+
+
 def buscar(backend: Backend, consulta: str,
-           limite: int = MAX_RESULTADOS) -> tuple[list[Producto], bool]:
+           limite: int = MAX_RESULTADOS, *,
+           marca: str = "", modelo: str = "", categoria: str = "",
+           anio: int = 0) -> tuple[list[Producto], bool]:
     """Devuelve (productos, exacto). `exacto=False` cuando nada superó el
     umbral y se está devolviendo lo más parecido como cortesía — el bot debe
-    decirlo con honestidad en vez de presentarlo como coincidencia segura."""
+    decirlo con honestidad en vez de presentarlo como coincidencia segura.
+
+    Los filtros de vehículo (marca/modelo/categoría/año) son keyword opcionales
+    y se aplican ANTES de puntuar, sobre todo el catálogo — no sobre el top-N —
+    para que con 50.000 referencias un filtro por marca no se pierda porque el
+    producto correcto no cayó en los primeros resultados de la búsqueda de texto."""
     candidatos = productos_disponibles(backend)
+    candidatos = _filtrar_por_vehiculo(candidatos, marca, modelo, categoria, anio)
     puntuados = [(puntuar(consulta, p), p) for p in candidatos]
     filtrados = [(s, p) for s, p in puntuados if s >= UMBRAL]
     exacto = bool(filtrados)
@@ -159,15 +193,36 @@ class EntradaConsultarStock(BaseModel):
         default="",
         description=(
             "Qué busca el cliente, en sus palabras: 'balatas del Versa', "
-            "'líquido de frenos', 'BAL-NV-01'. Vacío solo si pide ver qué hay."
+            "'líquido de frenos', 'BAL-NV-01'. Vacío solo si pide ver qué hay "
+            "o si solo filtra por vehículo."
         ),
+    )
+    marca: str = Field(
+        default="",
+        description="Marca del vehículo si el cliente la dio: 'Nissan', 'Chevrolet'.",
+    )
+    modelo: str = Field(
+        default="",
+        description="Modelo del vehículo si el cliente lo dio: 'Versa', 'Spark'.",
+    )
+    categoria: str = Field(
+        default="",
+        description="Tipo de repuesto si aplica: 'Frenos', 'Filtros', 'Suspensión'.",
+    )
+    anio: int = Field(
+        default=0,
+        description="Año del vehículo si el cliente lo dio (ej. 2016). 0 si no lo dijo.",
     )
 
 
 def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
     grupos = parsear_sinonimos(ctx.config.negocio_sinonimos)
     consulta = expandir_sinonimos(entrada.consulta, grupos)
-    encontrados, exacto = buscar(ctx.backend, consulta)
+    encontrados, exacto = buscar(
+        ctx.backend, consulta,
+        marca=entrada.marca, modelo=entrada.modelo,
+        categoria=entrada.categoria, anio=entrada.anio,
+    )
     # Fase 5: nunca se revela cuánto hay. Si no hay existencias, el producto
     # simplemente no aparece — no se dice "AGOTADO" con el dato de que sí
     # existe la referencia pero en 0.
@@ -176,16 +231,28 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
         return "No hay existencias de eso ahora mismo."
 
     moneda = ctx.config.moneda
-    lineas = [
-        f"{p.name} (ref {p.default_code}): {moneda}{p.list_price:g}, disponible"
-        for p in encontrados
-    ]
+    # Precio especial: el cliente puede tener un ajuste en sus condiciones
+    # comerciales. Se consulta una sola vez y se aplica al precio de lista, para
+    # que el catálogo muestre lo mismo que después cobra el carrito.
+    id_cliente = getattr(ctx.cliente, "id_cliente", "") or ""
+    cond = ctx.backend.obtener_condiciones(id_cliente) if id_cliente else None
+
+    lineas = []
+    for p in encontrados:
+        precio = precio_para(p.list_price, cond)
+        linea = f"{p.name} (ref {p.default_code}): {moneda}{precio:g}, disponible"
+        if p.imagen_url:
+            linea += f" — foto: {p.imagen_url}"
+        lineas.append(linea)
 
     # Cuando no hubo match real, avisar al modelo para que no lo presente como
     # si fuera justo lo que pidió el cliente.
-    if entrada.consulta and not exacto:
+    if (entrada.consulta or entrada.marca or entrada.modelo) and not exacto:
+        pedido_txt = entrada.consulta or " ".join(
+            t for t in (entrada.marca, entrada.modelo, entrada.categoria) if t
+        )
         cabeza = (
-            f"No encontré algo exacto para «{entrada.consulta}». "
+            f"No encontré algo exacto para «{pedido_txt}». "
             "Lo más parecido que hay (dilo así, no como coincidencia segura):\n"
         )
         return cabeza + "\n".join(lineas)
@@ -198,9 +265,12 @@ def herramientas() -> list[Herramienta]:
         Herramienta(
             nombre="consultar_stock",
             descripcion=(
-                "Busca en el inventario y devuelve nombre, referencia, precio y "
-                "unidades disponibles. Úsala siempre que pregunten por un producto, "
-                "un precio o si hay existencias. Pasa lo que el cliente pidió tal cual."
+                "Busca en el inventario y devuelve nombre, referencia, precio (ya con "
+                "el precio especial del cliente si tiene) y la foto del producto si "
+                "existe. Puedes filtrar por vehículo: pasa 'marca', 'modelo', "
+                "'categoria' y/o 'anio' cuando el cliente los mencione. Úsala siempre "
+                "que pregunten por un producto, un precio o si hay existencias. Pasa "
+                "lo que el cliente pidió tal cual."
             ),
             esquema=EntradaConsultarStock,
             ejecutar=_consultar_stock,

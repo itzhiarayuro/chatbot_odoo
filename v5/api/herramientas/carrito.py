@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ..modelos import Carrito, LineaPedido, ahora
+from ..precios import precio_para
 from .catalogo import buscar, buscar_uno
 from .registro import Contexto, Herramienta
 
@@ -88,12 +89,15 @@ def _carrito(entrada: EntradaCarrito, ctx: Contexto) -> str:
             f"({producto.default_code}). Ofrece esa cantidad o una alternativa."
         )
 
+    # Precio especial del cliente (si tiene condiciones comerciales); si no,
+    # es el de lista. Así el carrito cobra lo mismo que verá en el pedido.
+    cond = ctx.backend.obtener_condiciones(ctx.cliente.id_cliente)
     otras.append(
         LineaPedido(
             default_code=producto.default_code,
             name=producto.name,
             qty=entrada.qty,
-            precio_unitario=producto.list_price,
+            precio_unitario=precio_para(producto.list_price, cond),
         )
     )
     carrito.lineas = otras
