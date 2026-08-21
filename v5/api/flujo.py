@@ -334,13 +334,91 @@ def gate_nit(
         return ResultadoGate(bloquear=True, texto=MENSAJE_NIT_INCORRECTO, cliente=cliente)
 
 
+# --- Fase 3: preguntas de seguridad (KYC) ------------------------------------
+
+_MAX_INTENTOS_KYC = 3
+
+_ETIQUETAS_CAMPO = {
+    "ciudad": "¿En qué ciudad recibe los pedidos?",
+    "placa": "¿Cuál es la placa del vehículo que tiene registrado con nosotros?",
+    "ref_ultimo_pedido": "¿Cuál fue la referencia de su último pedido con nosotros?",
+}
+
+MENSAJE_KYC_FALLIDO = (
+    "No pude validar sus datos de seguridad. Para protegerlo, lo paso con un "
+    "asesor humano que lo verifica por otro medio. Un momento."
+)
+
+
+def _campos_kyc_disponibles(cliente: Cliente) -> dict[str, str]:
+    crudos = {
+        "ciudad": cliente.ciudad,
+        "placa": cliente.placa,
+        "ref_ultimo_pedido": cliente.ref_ultimo_pedido,
+    }
+    return {k: v for k, v in crudos.items() if (v or "").strip()}
+
+
+def gate_kyc(backend: Backend, cliente: Cliente, texto_usuario: str) -> ResultadoGate:
+    """Verifica identidad con un dato de seguridad de la ficha, una sola vez
+    por conversación. Clientes sin ficha (nuevos) no tienen nada que verificar
+    todavía — no se les bloquea por eso."""
+    if cliente.kyc_verificado or not cliente.id_cliente:
+        return ResultadoGate(bloquear=False, cliente=cliente)
+    if cliente.etapa != EtapaFlujo.ASESORIA:
+        # Todavía no resolvió consentimiento/tipo — no es el turno de KYC.
+        return ResultadoGate(bloquear=False, cliente=cliente)
+
+    disponibles = _campos_kyc_disponibles(cliente)
+    if not disponibles:
+        # Ficha sin datos de seguridad cargados: no se puede preguntar nada,
+        # no se inventa un requisito que bloquee la venta.
+        cliente.kyc_verificado = True
+        return ResultadoGate(bloquear=False, cliente=cliente)
+
+    if not cliente.kyc_campo_pendiente:
+        import random
+
+        campo = random.choice(list(disponibles))
+        cliente.kyc_campo_pendiente = campo
+        return ResultadoGate(
+            bloquear=True,
+            texto=(
+                "Antes de seguir, una pregunta rápida de seguridad.\n\n"
+                + _ETIQUETAS_CAMPO[campo]
+            ),
+            cliente=cliente,
+        )
+
+    campo = cliente.kyc_campo_pendiente
+    esperado = _normalizar(disponibles.get(campo, ""))
+    dado = _normalizar(texto_usuario)
+    if dado and (dado == esperado or (esperado and esperado in dado)):
+        cliente.kyc_verificado = True
+        cliente.kyc_campo_pendiente = ""
+        cliente.kyc_intentos = 0
+        return ResultadoGate(bloquear=False, cliente=cliente)
+
+    cliente.kyc_intentos += 1
+    if cliente.kyc_intentos >= _MAX_INTENTOS_KYC:
+        return ResultadoGate(bloquear=True, texto=MENSAJE_KYC_FALLIDO, cliente=cliente)
+    return ResultadoGate(
+        bloquear=True,
+        texto=f"Eso no coincide con lo que tengo registrado. {_ETIQUETAS_CAMPO[campo]}",
+        cliente=cliente,
+    )
+
+
 def identificar(backend: Backend, cliente: Cliente) -> Cliente:
     """Carga la ficha si el celular o el nombre ya están en la base."""
     ficha = resolver_ficha(backend, cliente)
     if ficha:
         aplicar_ficha(cliente, ficha)
-        if cliente.consentimiento_aceptado:
-            cliente.etapa = EtapaFlujo.IDENTIFICACION  # Fase 2 pondrá TIPO/KYC en medio
+        # Solo avanza CONSENTIMIENTO -> IDENTIFICACION. Nunca retrocede una
+        # etapa ya alcanzada (TIPO/KYC/ASESORIA) — si no, cada turno posterior
+        # reinicia el flujo y el bot repite la misma pregunta en bucle.
+        if cliente.consentimiento_aceptado and cliente.etapa == EtapaFlujo.CONSENTIMIENTO:
+            cliente.etapa = EtapaFlujo.IDENTIFICACION
         cons = consentimiento_de(backend, cliente)
         if cons and not cons.id_cliente and cliente.id_cliente:
             cons.id_cliente = cliente.id_cliente

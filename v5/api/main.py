@@ -23,13 +23,13 @@ from .backends import construir_backend, obtener_backend
 from .canales.notificador import Notificador
 from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica
 from .config import Config
-from .flujo import gate_consentimiento, gate_nit, gate_tipo, identificar
+from .flujo import gate_consentimiento, gate_kyc, gate_nit, gate_tipo, identificar
 from .herramientas import todas as todas_las_herramientas
 from .herramientas.registro import Contexto
 from .ia.agente import Agente, MemoriaConversaciones
 from .ia.persona import construir_sistema
 from .ia.rotador import Rotador
-from .modelos import Carrito, Cliente, EstadoPedido, Mensaje, Producto
+from .modelos import Carrito, Cliente, EstadoPedido, Mensaje, Producto, ahora
 from .pagos.wompi import validar_evento
 from .panel import PANEL_HTML
 
@@ -227,30 +227,42 @@ async def chat(
     if telefono:
         cliente.telefono = telefono
 
-    # Habeas Data: sin autorización el agente de ventas no corre.
-    gate = gate_consentimiento(backend, cliente, body.texto or "")
-    cliente = gate.cliente or cliente
-    if gate.bloquear:
+    # Cada gate puede bloquear el turno (el agente de ventas no corre). Si
+    # bloquea, hay que GUARDAR el cliente antes de responder: cada turno es
+    # una llamada HTTP nueva, así que si la etapa no queda persistida, el
+    # siguiente turno la pierde y el bot repite la misma pregunta en bucle.
+    def _bloqueado(gate) -> SalidaChat | None:
+        nonlocal cliente
+        cliente = gate.cliente or cliente
+        if not gate.bloquear:
+            return None
+        backend.guardar_cliente(cliente)
         ms = int((time.monotonic() - t0) * 1000)
         return SalidaChat(respuesta=gate.texto, pedir_telefono=False, ms=ms)
+
+    # Habeas Data: sin autorización el agente de ventas no corre.
+    salida = _bloqueado(gate_consentimiento(backend, cliente, body.texto or ""))
+    if salida:
+        return salida
 
     cliente = identificar(backend, cliente)
 
     # Fase 2: Tipo de cliente (crédito/contado) + validación NIT
-    gate = gate_tipo(backend, cliente, body.texto or "")
-    cliente = gate.cliente or cliente
-    if gate.bloquear:
-        ms = int((time.monotonic() - t0) * 1000)
-        return SalidaChat(respuesta=gate.texto, pedir_telefono=False, ms=ms)
+    salida = _bloqueado(gate_tipo(backend, cliente, body.texto or ""))
+    if salida:
+        return salida
 
     # Validación NIT (solo si está en etapa TIPO esperando NIT)
-    gate = gate_nit(backend, cliente, body.texto or "")
-    cliente = gate.cliente or cliente
-    if gate.bloquear:
-        ms = int((time.monotonic() - t0) * 1000)
-        return SalidaChat(respuesta=gate.texto, pedir_telefono=False, ms=ms)
+    salida = _bloqueado(gate_nit(backend, cliente, body.texto or ""))
+    if salida:
+        return salida
 
-    cliente.ultimo_contacto = cliente.ultimo_contacto
+    # Fase 3: pregunta de seguridad (KYC), una vez por conversación.
+    salida = _bloqueado(gate_kyc(backend, cliente, body.texto or ""))
+    if salida:
+        return salida
+
+    cliente.ultimo_contacto = ahora()
     backend.guardar_cliente(cliente)
 
     # Cargar el carrito para el sistema de contexto

@@ -62,6 +62,78 @@ class Carrito(BaseModel):
         return (ahora() - self.actualizado_en).total_seconds() / 3600
 
 
+class TipoCliente(str, Enum):
+    CREDITO = "credito"
+    CONTADO = "contado"
+
+
+class EstadoCliente(str, Enum):
+    ACTIVO = "activo"
+    BLOQUEADO = "bloqueado"
+
+
+class EtapaFlujo(str, Enum):
+    """Máquina de estados del cliente (PLAN_V5 §3). Fase 1 cubre 0 y 1."""
+
+    CONSENTIMIENTO = "CONSENTIMIENTO"
+    IDENTIFICACION = "IDENTIFICACION"
+    TIPO = "TIPO"
+    KYC = "KYC"
+    ASESORIA = "ASESORIA"
+
+
+class FichaCliente(BaseModel):
+    """Fila de Clientes_Seguridad: la base semilla / KYC."""
+
+    id_cliente: str = ""
+    nombre: str = ""
+    celular: str = ""
+    nit: str = ""
+    tipo: TipoCliente = TipoCliente.CONTADO
+    estado: EstadoCliente = EstadoCliente.ACTIVO
+    saldo_deuda: float = 0.0
+    correo: str = ""
+    direccion: str = ""
+    ciudad: str = ""
+    placa: str = ""
+    ref_ultimo_pedido: str = ""
+    cupo_credito: float = 0.0
+
+
+class Consentimiento(BaseModel):
+    """Ley 1581 + opt-in de WhatsApp. Una fila por (id_cliente, canal)."""
+
+    id_cliente: str = ""
+    canal: str = "telegram"
+    destino: str = ""  # chat_id o teléfono, para hallarlo antes de tener ficha
+    aceptado: bool = False
+    fecha: datetime | None = None
+
+
+class PerfilCliente(BaseModel):
+    """Memoria dinámica (Fase 4). Fase 1 solo crea la pestaña/estructura."""
+
+    id_cliente: str = ""
+    nombre_preferido: str = ""
+    vehiculos: str = ""
+    notas: str = ""
+    preferencias: str = ""
+    ultima_interaccion: datetime | None = None
+
+
+class PagoParcial(BaseModel):
+    """Un abono confirmado contra un pedido (Fase 7). `evento_id` es la clave
+    de idempotencia: un webhook reintentado con el mismo id no se vuelve a
+    sumar."""
+
+    pedido_id: str = ""
+    referencia: str = ""
+    monto: float = 0.0
+    fuente: str = "wompi"
+    evento_id: str = ""
+    fecha: datetime | None = None
+
+
 class Cliente(BaseModel):
     telefono: str = ""
     chat_id: str = ""
@@ -70,10 +142,33 @@ class Cliente(BaseModel):
     direccion: str = ""
     creado_en: datetime | None = None
     ultimo_contacto: datetime | None = None
+    # --- v5: Habeas Data + ficha ---------------------------------------------
+    id_cliente: str = ""
+    nit: str = ""
+    tipo: TipoCliente = TipoCliente.CONTADO
+    estado_cliente: EstadoCliente = EstadoCliente.ACTIVO
+    saldo_deuda: float = 0.0
+    correo: str = ""
+    ciudad: str = ""
+    placa: str = ""
+    ref_ultimo_pedido: str = ""
+    cupo_credito: float = 0.0
+    consentimiento_aceptado: bool = False
+    etapa: EtapaFlujo = EtapaFlujo.CONSENTIMIENTO
+    # --- v5 Fase 3: KYC (preguntas de seguridad) -----------------------------
+    kyc_verificado: bool = False
+    kyc_campo_pendiente: str = ""
+    kyc_intentos: int = 0
+    # --- v5 Fase 4: memoria dinámica ------------------------------------------
+    perfil_cargado: bool = False
 
     @property
     def identificado(self) -> bool:
         return bool(self.telefono)
+
+    @property
+    def ficha_completa(self) -> bool:
+        return bool(self.id_cliente and self.nombre)
 
     @property
     def identidad(self) -> str:
@@ -88,6 +183,7 @@ class EstadoPedido(str, Enum):
     PAGADO = "PAGADO"
     FACTURADO = "FACTURADO"
     CANCELADO = "CANCELADO"
+    EXPIRADO = "EXPIRADO"  # v5 Fase 7: venció la reserva sin completar el pago
 
 
 # Un pedido en estos estados ya comprometió inventario.
@@ -113,6 +209,15 @@ class Pedido(BaseModel):
     pago_validado_en: datetime | None = None
     factura_numero: str = ""
     facturado_en: datetime | None = None
+    # --- v5 Fase 7: reserva con vencimiento + pagos parciales -----------------
+    reserva_expira_en: datetime | None = None
+    total_pagado_confirmado: float = 0.0
+    # --- v5 Fase 6: 2FA por email, obligatorio antes de despachar -------------
+    dosfa_codigo: str = ""
+    dosfa_expira_en: datetime | None = None
+    dosfa_intentos: int = 0
+    dosfa_verificado: bool = False
+    despachado: bool = False
 
     @property
     def subtotal(self) -> float:
@@ -124,6 +229,16 @@ class Pedido(BaseModel):
     @property
     def total(self) -> float:
         return self.subtotal
+
+    @property
+    def saldo_pendiente(self) -> float:
+        return redondear(max(0.0, self.total - self.total_pagado_confirmado))
+
+    @property
+    def requiere_2fa(self) -> bool:
+        """Solo bloquea el despacho si de verdad se generó un código (cliente
+        con correo en ficha). Sin correo no se inventa el requisito."""
+        return bool(self.dosfa_codigo)
 
 
 class EstadoEnvio(str, Enum):
