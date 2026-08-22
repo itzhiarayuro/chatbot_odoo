@@ -137,10 +137,17 @@ ALIAS_STOCK: dict[str, tuple[str, ...]] = {
 
 def _indice_alias(cabecera_normalizada: dict[str, str]) -> dict[str, str]:
     """Dado {encabezado_normalizado: encabezado_original}, devuelve
-    {campo_interno: encabezado_original} resolviendo los alias una sola vez."""
+    {campo_interno: encabezado_original} resolviendo los alias una sola vez.
+
+    Los alias se normalizan aquí mismo (no solo al definirlos): un alias
+    canónico como "default_code" tiene guion bajo, pero `_norm_encabezado`
+    convierte los guiones bajos de los ENCABEZADOS REALES en espacio — sin
+    normalizar también el alias en el momento de comparar, "default_code"
+    nunca calzaría contra "default code" y el catálogo se leería vacío."""
     resuelto: dict[str, str] = {}
     for campo, alias in ALIAS_STOCK.items():
         for a in alias:
+            a = _norm_encabezado(a)
             if a in cabecera_normalizada:
                 resuelto[campo] = cabecera_normalizada[a]
                 break

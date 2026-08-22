@@ -67,6 +67,35 @@ def test_producto_desde_fila_export_odoo_real():
     assert p.codigo_barras == "7701234567890"
 
 
+def test_producto_desde_fila_con_encabezados_canonicos():
+    """Regresión: los alias canónicos con guion bajo (default_code, list_price,
+    stock_real...) son los que el propio bot escribe al sincronizar stock. Si
+    _indice_alias no normaliza el alias en el momento de comparar (guion bajo
+    vs espacio), esta fila no calza con nada y el catálogo se lee vacío."""
+    cabecera_hoja = [
+        "default_code", "name", "list_price", "stock_real",
+        "marca", "modelo", "categoria", "anio_desde", "anio_hasta",
+        "imagen_url", "codigo_barras",
+    ]
+    normalizada = {_norm_encabezado(c): c for c in cabecera_hoja}
+    mapa = _indice_alias(normalizada)
+    assert mapa["default_code"] == "default_code"
+    assert mapa["list_price"] == "list_price"
+    assert mapa["stock_real"] == "stock_real"
+
+    fila = {
+        "default_code": "BAL-NV-01", "name": "Balata Versa", "list_price": "320",
+        "stock_real": "45", "marca": "Nissan", "modelo": "Versa",
+        "categoria": "Frenos", "anio_desde": "2012", "anio_hasta": "2019",
+        "imagen_url": "https://x/img.jpg", "codigo_barras": "",
+    }
+    p = producto_desde_fila(fila, mapa)
+    assert p is not None
+    assert p.default_code == "BAL-NV-01"
+    assert p.list_price == 320
+    assert p.stock_real == 45
+
+
 def test_producto_desde_fila_sin_referencia_no_se_incluye():
     mapa = _indice_alias({"nombre": "Nombre"})
     fila = {"Nombre": "Algo sin referencia"}
