@@ -54,20 +54,34 @@ como catálogo vacío. Fix + test de regresión, 128 tests en verde. Flujo
 completo verificado en producción real: consentimiento → identificación por
 teléfono → crédito → NIT válido → KYC → asesoría, con el estado persistido
 correctamente en el Sheet entre llamadas HTTP separadas.
-**Inventario Odoo conectado 2026-08-22 (rev `chatbot-odoo-v5-00010`):**
-El usuario creó un Sheet nuevo para que su automatización Odoo→Sheets alimente
-desde el módulo Inventario. El bot ahora lee de dos documentos:
-- **Operativo** (`1DMtre6G0sz8V2yadgu7zF-5O3ftn8wRw7JttGRIKVnI`): clientes de
-  crédito, condiciones, pedidos, carritos. El bot lee Y escribe.
-- **Inventario** (`1vpTbC7wW-WNjJl_X7sEv91ijopyGzZcWFS6fthEnwUA`): catálogo de
-  50k productos desde Odoo. El bot SOLO lee (nunca escribe).
-La pestaña `Stock_Real` en el Sheet de inventario ya está lista con encabezados
-(`default_code`, `name`, `list_price`, `stock_real`, `marca`, `modelo`,
-`categoria`, `anio_desde`, `anio_hasta`, `imagen_url`, `codigo_barras`). El bot
-acepta automáticamente alias españoles de Odoo (`Referencia Interna`, `Precio de
-venta`, `Existencias`, `Categoría del Producto`, etc.) sin que el usuario
-renombre nada.
-Verificado: dual-documento funcionando, sin conflictos de lectura/escritura.
+**Inventario Odoo — hallazgo 2026-08-22 (rev `chatbot-odoo-v5-00010`, SIN DECIDIR AÚN):**
+El usuario creó un Sheet nuevo (`1vpTbC7wW-WNjJl_X7sEv91ijopyGzZcWFS6fthEnwUA`,
+config actual de `SHEETS_INVENTARIO_DOCUMENTO_ID`) para que la automatización
+Odoo→Sheets alimentara el inventario de v5 — pero **ese Sheet sigue vacío**
+(solo encabezados, 0 filas). Investigando, se encontró que **la sincronización
+real de Odoo YA está corriendo hace tiempo hacia el Sheet que usa la v4**
+(`bd_dispartes`, id `1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY`,
+`SHEETS_DOCUMENTO_ID` de la v4) — verificado en vivo: pestaña `Stock_Real` con
+50k productos reales, encabezado `default_code, name, list_price, stock_real`
+(4 columnas, sin marca/modelo/categoría/imagen todavía).
+
+**Recomendación dada al usuario (pendiente de confirmar):** apuntar
+`SHEETS_INVENTARIO_DOCUMENTO_ID` de v5 al mismo Sheet `1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY`
+que ya usa la v4, en vez de esperar a que Odoo escriba también al Sheet nuevo
+vacío. Es seguro: BackendSheets nunca escribe en `inventario_documento_id`
+cuando es distinto del documento operativo (guard en `reemplazar_productos`,
+cubierto por test) — la v5 solo LEE ese Sheet, cero riesgo de dañar la v4 ni
+la sincronización de Odoo. El Sheet nuevo (`1vpTbC7w...`) quedaría sin usar.
+
+Si más adelante se quiere marca/categoría/imagen en v5, es un cambio aditivo
+en el cron de Odoo (agregar columnas a la derecha de las 4 actuales, sin
+reordenar) — no toca la v4 porque las columnas desconocidas se ignoran.
+
+**Pendiente:** el usuario dijo "ahora vuelvo" antes de decidir. Falta:
+1. Confirmar si apuntamos v5 al Sheet de la v4 (`1KWF...`) — recomendado.
+2. Si sí, correr `gcloud run services update chatbot-odoo-v5 --region
+   us-central1 --update-env-vars SHEETS_INVENTARIO_DOCUMENTO_ID=1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY`
+   y verificar `listar_productos()` trae los 50k reales.
 
 Pendiente del usuario: pegar las 50k referencias desde su export de Odoo en la
 pestaña `Stock_Real` del Sheet de inventario (copiar-pegar directo, sin reformateo).
