@@ -39,6 +39,25 @@ pide Habeas Data con el token y responde 401 sin él. **v4 (`4.0.0`) intacto.**
 - Verificado en vivo (python): cupo insuficiente rechaza, precio −8% aplicado,
   flete 3% sumado, bodega BOG por condiciones. **v4 intacto.**
 
+**Sheet operativo real conectado 2026-08-22 (rev `chatbot-odoo-v5-00009`):**
+`BACKEND=sheets` con el Sheet operativo del usuario
+(`1DMtre6G0sz8V2yadgu7zF-5O3ftn8wRw7JttGRIKVnI`, cuenta `sheets-chatbot@...`
+adjunta al servicio, igual que v4). Construido vía API (sin scripts manuales):
+9 pestañas (Stock_Real, Clientes, Clientes_Seguridad, Condiciones_Comerciales,
+Consentimientos, Perfil_Cliente, Carritos, Pedidos, Envios, Pagos_Parciales),
+20 clientes de prueba con casos variados, 7 condiciones comerciales, 7
+productos demo con marca/modelo/imagen (mientras se sube el catálogo real de
+50k a Odoo). **Bug crítico encontrado y arreglado en el proceso:** los alias
+canónicos de columna (`default_code`, `list_price`...) nunca hacían match
+contra encabezados normalizados — cualquier Sheet con esos encabezados se leía
+como catálogo vacío. Fix + test de regresión, 128 tests en verde. Flujo
+completo verificado en producción real: consentimiento → identificación por
+teléfono → crédito → NIT válido → KYC → asesoría, con el estado persistido
+correctamente en el Sheet entre llamadas HTTP separadas.
+Pendiente del usuario: pegar el NIT/nombre real en la fila `CLI-000020`, y
+avisar cuando el catálogo de 50k esté en Odoo para configurar
+`SHEETS_INVENTARIO_DOCUMENTO_ID` (documento aparte, solo lectura).
+
 **Hecho y verificado en producción** (nada más de las Fases 1-9 está construido —
 esto es únicamente scaffolding + una porción de la Fase 7):
 
