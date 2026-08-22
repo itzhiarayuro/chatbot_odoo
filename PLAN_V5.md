@@ -54,9 +54,24 @@ como catálogo vacío. Fix + test de regresión, 128 tests en verde. Flujo
 completo verificado en producción real: consentimiento → identificación por
 teléfono → crédito → NIT válido → KYC → asesoría, con el estado persistido
 correctamente en el Sheet entre llamadas HTTP separadas.
-Pendiente del usuario: pegar el NIT/nombre real en la fila `CLI-000020`, y
-avisar cuando el catálogo de 50k esté en Odoo para configurar
-`SHEETS_INVENTARIO_DOCUMENTO_ID` (documento aparte, solo lectura).
+**Inventario Odoo conectado 2026-08-22 (rev `chatbot-odoo-v5-00010`):**
+El usuario creó un Sheet nuevo para que su automatización Odoo→Sheets alimente
+desde el módulo Inventario. El bot ahora lee de dos documentos:
+- **Operativo** (`1DMtre6G0sz8V2yadgu7zF-5O3ftn8wRw7JttGRIKVnI`): clientes de
+  crédito, condiciones, pedidos, carritos. El bot lee Y escribe.
+- **Inventario** (`1vpTbC7wW-WNjJl_X7sEv91ijopyGzZcWFS6fthEnwUA`): catálogo de
+  50k productos desde Odoo. El bot SOLO lee (nunca escribe).
+La pestaña `Stock_Real` en el Sheet de inventario ya está lista con encabezados
+(`default_code`, `name`, `list_price`, `stock_real`, `marca`, `modelo`,
+`categoria`, `anio_desde`, `anio_hasta`, `imagen_url`, `codigo_barras`). El bot
+acepta automáticamente alias españoles de Odoo (`Referencia Interna`, `Precio de
+venta`, `Existencias`, `Categoría del Producto`, etc.) sin que el usuario
+renombre nada.
+Verificado: dual-documento funcionando, sin conflictos de lectura/escritura.
+
+Pendiente del usuario: pegar las 50k referencias desde su export de Odoo en la
+pestaña `Stock_Real` del Sheet de inventario (copiar-pegar directo, sin reformateo).
+(Opcional: editar `CLI-000020` en el Sheet operativo con datos reales.)
 
 **Hecho y verificado en producción** (nada más de las Fases 1-9 está construido —
 esto es únicamente scaffolding + una porción de la Fase 7):
