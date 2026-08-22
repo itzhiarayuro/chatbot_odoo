@@ -287,6 +287,48 @@ def test_gate_tipo_sin_consentimiento_no_ejecuta(backend):
     assert "1581" in r.texto or "Acepto" in r.texto
 
 
+def test_gate_nit_adopta_ficha_por_nit_desde_numero_no_identificado(backend):
+    """Autoregistro para demo: un número NUEVO (no en la base) que escribe el
+    NIT de un cliente ya sembrado 'se convierte' en ese cliente. Es lo que
+    permite, desde un solo Telegram, vivir distintos casos según el NIT que se
+    escriba — sin esto, un número desconocido nunca podría probar crédito."""
+    numero_nuevo = "3009998888"  # no está en FICHAS_SEMILLA
+    cliente = Cliente(canal="telegram", chat_id="300", telefono=numero_nuevo)
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)  # sin ficha por teléfono: sigue anónimo
+    assert cliente.id_cliente == ""
+
+    gate_tipo(backend, cliente, "hola")       # entra a TIPO
+    gate_tipo(backend, cliente, "Crédito")    # pide NIT
+    assert cliente.esperando_nit is True
+
+    # NIT de CLI-000001 (Carlos Mendoza, crédito activo, cupo 5.000.000)
+    r = gate_nit(backend, cliente, "900123456")
+    assert not r.bloquear
+    assert cliente.id_cliente == "CLI-000001"
+    assert cliente.tipo.value == "credito"
+    assert cliente.cupo_credito == 5_000_000
+    assert cliente.etapa.value == "ASESORIA"
+
+
+def test_gate_nit_no_adopta_ficha_si_ya_esta_identificado_por_telefono(backend):
+    """Producción/WhatsApp: si el teléfono YA resolvió una ficha (identificar
+    ya la cargó), un NIT ajeno no debe poder 'robar' otra identidad — solo se
+    valida contra el NIT de la ficha ya cargada."""
+    cliente = Cliente(canal="telegram", chat_id="301", telefono="3105551001")  # CLI-000001
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)
+    assert cliente.id_cliente == "CLI-000001"
+
+    gate_tipo(backend, cliente, "hola")
+    gate_tipo(backend, cliente, "Crédito")
+    # Intenta con el NIT de OTRO cliente sembrado (CLI-000002).
+    r = gate_nit(backend, cliente, "901987654")
+    assert r.bloquear
+    assert r.texto == MENSAJE_NIT_INCORRECTO
+    assert cliente.id_cliente == "CLI-000001"  # no cambió de identidad
+
+
 def test_gate_tipo_idempotente_ya_en_asesoria(backend):
     """Si ya está en ASESORIA, gate_tipo no vuelve a preguntar."""
     cliente = Cliente(canal="telegram", chat_id="206", telefono="3105551001")

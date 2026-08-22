@@ -19,16 +19,19 @@ import json
 import logging
 import threading
 import time
+import unicodedata
 from datetime import datetime
 
 from ..modelos import (
     Carrito,
     Cliente,
+    CondicionesComerciales,
     Consentimiento,
     Envio,
     EstadoCliente,
     EstadoEnvio,
     EstadoPedido,
+    EtapaFlujo,
     FichaCliente,
     LineaPedido,
     PagoParcial,
@@ -45,10 +48,25 @@ log = logging.getLogger(__name__)
 ALCANCE = ["https://www.googleapis.com/auth/spreadsheets"]
 
 CABECERAS: dict[str, list[str]] = {
-    "Stock_Real": ["default_code", "name", "list_price", "stock_real"],
+    # Encabezados canónicos con los que el bot ESCRIBE (p.ej. tras /stock/sync).
+    # Para LEER se aceptan además los alias en español que exporta Odoo — ver
+    # ALIAS_STOCK y `producto_desde_fila`.
+    "Stock_Real": [
+        "default_code", "name", "list_price", "stock_real",
+        "marca", "modelo", "categoria", "anio_desde", "anio_hasta",
+        "imagen_url", "codigo_barras",
+    ],
+    # Incluye el ESTADO de la conversación (etapa, esperando_nit, KYC…): sin
+    # persistirlo, cada turno es una llamada HTTP nueva y la máquina de estados
+    # se reiniciaría, dejando los gates en bucle. Con memoria esto no se nota
+    # (se guarda el objeto entero), pero con Sheets hay que escribir cada campo.
     "Clientes": [
         "telefono", "chat_id", "nombre", "canal", "direccion",
         "creado_en", "ultimo_contacto",
+        "id_cliente", "nit", "tipo", "estado_cliente", "saldo_deuda",
+        "correo", "ciudad", "placa", "ref_ultimo_pedido", "cupo_credito",
+        "consentimiento_aceptado", "etapa", "esperando_nit", "nit_intentos",
+        "kyc_verificado", "kyc_campo_pendiente", "kyc_intentos", "perfil_cargado",
     ],
     "Carritos": [
         "telefono", "default_code", "name", "qty", "precio_unitario", "actualizado_en",
@@ -77,7 +95,83 @@ CABECERAS: dict[str, list[str]] = {
         "id_cliente", "nombre_preferido", "vehiculos", "notas",
         "preferencias", "ultima_interaccion",
     ],
+    "Condiciones_Comerciales": [
+        "id_cliente", "bodega_asignada", "ajuste_precio_pct",
+    ],
+    "Pagos_Parciales": [
+        "pedido_id", "referencia", "monto", "fuente", "evento_id", "fecha",
+    ],
 }
+
+
+def _norm_encabezado(texto: str) -> str:
+    """Baja a minúsculas, quita tildes y colapsa espacios/underscores, para
+    poder comparar 'Categoría del Producto' con 'categoria_del_producto'."""
+    limpio = unicodedata.normalize("NFD", str(texto or "").strip().lower())
+    limpio = "".join(c for c in limpio if unicodedata.category(c) != "Mn")
+    return " ".join(limpio.replace("_", " ").replace("-", " ").split())
+
+
+# Alias de columnas del inventario: la CLAVE es el campo interno; los VALORES
+# son los encabezados que se aceptan al leer (ya normalizados). Así el usuario
+# puede pegar el export de Odoo tal cual ("Referencia Interna", "Marca",
+# "Categoría del Producto"...) sin renombrar nada. `stock_real` es OBLIGATORIO:
+# sin existencias el bot no puede ofrecer ni proteger contra sobreventa.
+ALIAS_STOCK: dict[str, tuple[str, ...]] = {
+    "default_code": ("default_code", "referencia interna", "referencia", "codigo", "ref", "sku"),
+    "name": ("name", "nombre", "descripcion", "producto"),
+    "list_price": ("list_price", "precio de venta", "precio venta", "precio", "pvp"),
+    "stock_real": (
+        "stock_real", "existencias", "cantidad", "cantidad a mano",
+        "cantidad disponible", "qty available", "stock", "inventario", "disponible",
+    ),
+    "marca": ("marca", "brand"),
+    "modelo": ("modelo", "model"),
+    "categoria": ("categoria", "categoria del producto", "categoria producto", "linea", "rubro"),
+    "anio_desde": ("anio desde", "ano desde", "año desde", "desde", "anio inicial"),
+    "anio_hasta": ("anio hasta", "ano hasta", "año hasta", "hasta", "anio final"),
+    "imagen_url": ("imagen url", "imagen", "foto", "url imagen", "image"),
+    "codigo_barras": ("codigo barras", "codigo de barras", "barcode", "ean", "codigo de barra"),
+}
+
+
+def _indice_alias(cabecera_normalizada: dict[str, str]) -> dict[str, str]:
+    """Dado {encabezado_normalizado: encabezado_original}, devuelve
+    {campo_interno: encabezado_original} resolviendo los alias una sola vez."""
+    resuelto: dict[str, str] = {}
+    for campo, alias in ALIAS_STOCK.items():
+        for a in alias:
+            if a in cabecera_normalizada:
+                resuelto[campo] = cabecera_normalizada[a]
+                break
+    return resuelto
+
+
+def producto_desde_fila(fila: dict, mapa_alias: dict[str, str]) -> Producto | None:
+    """Convierte una fila cruda de Stock_Real en Producto usando el mapa de
+    alias. Función pura (sin I/O) para poder probar el mapeo de columnas del
+    export de Odoo sin tocar la API de Sheets. Devuelve None si no hay
+    referencia (default_code)."""
+    def val(campo: str) -> str:
+        col = mapa_alias.get(campo)
+        return str(fila.get(col, "")).strip() if col else ""
+
+    codigo = val("default_code")
+    if not codigo:
+        return None
+    return Producto(
+        default_code=codigo,
+        name=val("name"),
+        list_price=_num(val("list_price")),
+        stock_real=int(_num(val("stock_real"))),
+        marca=val("marca"),
+        modelo=val("modelo"),
+        categoria=val("categoria"),
+        anio_desde=int(_num(val("anio_desde"))),
+        anio_hasta=int(_num(val("anio_hasta"))),
+        imagen_url=val("imagen_url"),
+        codigo_barras=val("codigo_barras"),
+    )
 
 
 def _fecha_a_texto(valor: datetime | None) -> str:
@@ -102,18 +196,28 @@ def _num(valor, defecto: float = 0.0) -> float:
         return defecto
 
 
+def _booleano(valor) -> bool:
+    return str(valor or "").strip().lower() in ("1", "true", "si", "sí", "yes", "on", "verdadero")
+
+
 class BackendSheets(Backend):
     nombre = "sheets"
 
     def __init__(self, documento_id: str, credenciales_json: str = "",
-                 ttl_cache_s: float = 45.0) -> None:
+                 ttl_cache_s: float = 45.0, inventario_documento_id: str = "",
+                 inventario_pestana: str = "Stock_Real") -> None:
         if not documento_id:
             raise ValueError("Falta SHEETS_DOCUMENTO_ID")
         self.documento_id = documento_id
+        # El inventario puede vivir en otro documento (el que alimenta Odoo). Si
+        # no se configura, se usa el mismo documento operativo y la pestaña
+        # "Stock_Real" de siempre.
+        self.inventario_documento_id = inventario_documento_id or documento_id
+        self.inventario_pestana = inventario_pestana or "Stock_Real"
         self._credenciales_json = credenciales_json
         self._servicio = None
         self._candado = threading.RLock()
-        self._cache: dict[str, tuple[float, list[dict]]] = {}
+        self._cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
         self._ttl = ttl_cache_s
 
     # --- plomería -------------------------------------------------------------
@@ -137,10 +241,13 @@ class BackendSheets(Backend):
         self._servicio = build("sheets", "v4", credentials=cred, cache_discovery=False)
         return self._servicio
 
-    def _leer(self, pestana: str, usar_cache: bool = True) -> list[dict]:
+    def _leer(self, pestana: str, usar_cache: bool = True,
+              documento_id: str | None = None) -> list[dict]:
+        doc = documento_id or self.documento_id
+        clave = (doc, pestana)
         ahora_s = time.monotonic()
         if usar_cache:
-            guardado = self._cache.get(pestana)
+            guardado = self._cache.get(clave)
             if guardado and (ahora_s - guardado[0]) < self._ttl:
                 return guardado[1]
 
@@ -154,12 +261,12 @@ class BackendSheets(Backend):
                 self._api()
                 .spreadsheets()
                 .values()
-                .get(spreadsheetId=self.documento_id, range=f"{pestana}!A:Z")
+                .get(spreadsheetId=doc, range=f"{pestana}!A:Z")
                 .execute(num_retries=3)
             )
         filas = respuesta.get("values", [])
         if not filas:
-            self._cache[pestana] = (ahora_s, [])
+            self._cache[clave] = (ahora_s, [])
             return []
 
         cabecera = [str(c).strip() for c in filas[0]]
@@ -170,15 +277,17 @@ class BackendSheets(Backend):
             if any(str(v).strip() for v in registro.values()):
                 registros.append(registro)
 
-        self._cache[pestana] = (ahora_s, registros)
+        self._cache[clave] = (ahora_s, registros)
         return registros
 
-    def _escribir_todo(self, pestana: str, registros: list[dict]) -> None:
+    def _escribir_todo(self, pestana: str, registros: list[dict],
+                       documento_id: str | None = None) -> None:
         """Reescribe la pestaña completa. Escribe PRIMERO y limpia el excedente
         DESPUÉS: si la segunda llamada falla (p. ej. cuota 429), la hoja queda
         con filas de más (recuperable en el próximo flush) en vez de vacía. El
         orden inverso —limpiar y luego escribir— dejaba la hoja completamente
         vacía cuando el `update` fallaba, y así se perdió el catálogo una vez."""
+        doc = documento_id or self.documento_id
         cabecera = CABECERAS[pestana]
         valores = [cabecera]
         for r in registros:
@@ -188,7 +297,7 @@ class BackendSheets(Backend):
             api = self._api().spreadsheets().values()
             # 1. Sobrescribir desde A1 con los datos nuevos (in situ, no borra).
             api.update(
-                spreadsheetId=self.documento_id,
+                spreadsheetId=doc,
                 range=f"{pestana}!A1",
                 valueInputOption="RAW",
                 body={"values": valores},
@@ -196,35 +305,45 @@ class BackendSheets(Backend):
             # 2. Borrar solo las filas que sobran debajo (cuando el catálogo
             #    nuevo es más corto que el anterior).
             api.clear(
-                spreadsheetId=self.documento_id,
+                spreadsheetId=doc,
                 range=f"{pestana}!A{len(valores) + 1}:Z",
             ).execute(num_retries=3)
-        self._cache.pop(pestana, None)
+        self._cache.pop((doc, pestana), None)
 
     # --- catálogo -------------------------------------------------------------
     def refrescar_cache(self) -> None:
         """Fuerza la relectura del catálogo para renovar el caché. La API la
         llama en segundo plano cada pocos segundos, de modo que las búsquedas
         del chat siempre leen de memoria (rápido) en vez de esperar a Sheets."""
-        self._leer("Stock_Real", usar_cache=False)
+        self._leer(self.inventario_pestana, usar_cache=False,
+                   documento_id=self.inventario_documento_id)
 
     def listar_productos(self) -> list[Producto]:
+        filas = self._leer(self.inventario_pestana,
+                           documento_id=self.inventario_documento_id)
+        if not filas:
+            return []
+        # Resuelve los alias de columna UNA vez usando los encabezados reales de
+        # la hoja (aceptando los nombres en español del export de Odoo).
+        cabecera = {_norm_encabezado(k): k for k in filas[0].keys()}
+        mapa = _indice_alias(cabecera)
         salida = []
-        for r in self._leer("Stock_Real"):
-            codigo = str(r.get("default_code", "")).strip()
-            if not codigo:
-                continue
-            salida.append(
-                Producto(
-                    default_code=codigo,
-                    name=str(r.get("name", "")).strip(),
-                    list_price=_num(r.get("list_price")),
-                    stock_real=int(_num(r.get("stock_real"))),
-                )
-            )
+        for r in filas:
+            producto = producto_desde_fila(r, mapa)
+            if producto is not None:
+                salida.append(producto)
         return salida
 
     def reemplazar_productos(self, productos: list[Producto]) -> int:
+        # Si el inventario vive en otro documento, es Odoo quien lo mantiene
+        # (vía su automatización a Sheets): el bot NO lo reescribe, para no
+        # pelear con esa sincronización ni fallar por permisos de solo-lectura.
+        if self.inventario_documento_id != self.documento_id:
+            log.info(
+                "Inventario en documento externo (Odoo lo administra); se ignora "
+                "reemplazar_productos (%d productos).", len(productos),
+            )
+            return 0
         self._escribir_todo(
             "Stock_Real",
             [
@@ -233,6 +352,13 @@ class BackendSheets(Backend):
                     "name": p.name,
                     "list_price": p.list_price,
                     "stock_real": p.stock_real,
+                    "marca": p.marca,
+                    "modelo": p.modelo,
+                    "categoria": p.categoria,
+                    "anio_desde": p.anio_desde,
+                    "anio_hasta": p.anio_hasta,
+                    "imagen_url": p.imagen_url,
+                    "codigo_barras": p.codigo_barras,
                 }
                 for p in productos
             ],
@@ -243,6 +369,28 @@ class BackendSheets(Backend):
     def listar_clientes(self) -> list[Cliente]:
         salida = []
         for r in self._leer("Clientes"):
+            # "" no es lo mismo que "contado": es la bandera transitoria de
+            # gate_tipo ("todavía no respondió crédito/contado"). Colapsarla a
+            # CONTADO haría que, al recargar desde Sheets, se saltara la
+            # pregunta — por eso el vacío/valor inválido se mapea a None, no a
+            # un tipo por defecto.
+            tipo_txt = str(r.get("tipo", "")).strip().lower()
+            tipo = None
+            if tipo_txt:
+                try:
+                    tipo = TipoCliente(tipo_txt)
+                except ValueError:
+                    tipo = None
+            estado_txt = str(r.get("estado_cliente", "activo")).strip().lower()
+            try:
+                estado = EstadoCliente(estado_txt)
+            except ValueError:
+                estado = EstadoCliente.ACTIVO
+            etapa_txt = str(r.get("etapa", "")).strip().upper()
+            try:
+                etapa = EtapaFlujo(etapa_txt) if etapa_txt else EtapaFlujo.CONSENTIMIENTO
+            except ValueError:
+                etapa = EtapaFlujo.CONSENTIMIENTO
             salida.append(
                 Cliente(
                     telefono=str(r.get("telefono", "")).strip(),
@@ -252,6 +400,26 @@ class BackendSheets(Backend):
                     direccion=str(r.get("direccion", "")).strip(),
                     creado_en=_texto_a_fecha(r.get("creado_en", "")),
                     ultimo_contacto=_texto_a_fecha(r.get("ultimo_contacto", "")),
+                    # --- estado v5 (persistido para que la máquina de estados
+                    # sobreviva entre turnos) ---
+                    id_cliente=str(r.get("id_cliente", "")).strip(),
+                    nit=str(r.get("nit", "")).strip(),
+                    tipo=tipo,
+                    estado_cliente=estado,
+                    saldo_deuda=_num(r.get("saldo_deuda")),
+                    correo=str(r.get("correo", "")).strip(),
+                    ciudad=str(r.get("ciudad", "")).strip(),
+                    placa=str(r.get("placa", "")).strip(),
+                    ref_ultimo_pedido=str(r.get("ref_ultimo_pedido", "")).strip(),
+                    cupo_credito=_num(r.get("cupo_credito")),
+                    consentimiento_aceptado=_booleano(r.get("consentimiento_aceptado")),
+                    etapa=etapa,
+                    esperando_nit=_booleano(r.get("esperando_nit")),
+                    nit_intentos=int(_num(r.get("nit_intentos"))),
+                    kyc_verificado=_booleano(r.get("kyc_verificado")),
+                    kyc_campo_pendiente=str(r.get("kyc_campo_pendiente", "")).strip(),
+                    kyc_intentos=int(_num(r.get("kyc_intentos"))),
+                    perfil_cargado=_booleano(r.get("perfil_cargado")),
                 )
             )
         return salida
@@ -266,6 +434,24 @@ class BackendSheets(Backend):
             "direccion": cliente.direccion,
             "creado_en": _fecha_a_texto(cliente.creado_en or ahora()),
             "ultimo_contacto": _fecha_a_texto(cliente.ultimo_contacto or ahora()),
+            "id_cliente": cliente.id_cliente,
+            "nit": cliente.nit,
+            "tipo": cliente.tipo.value if cliente.tipo else "",
+            "estado_cliente": cliente.estado_cliente.value,
+            "saldo_deuda": cliente.saldo_deuda,
+            "correo": cliente.correo,
+            "ciudad": cliente.ciudad,
+            "placa": cliente.placa,
+            "ref_ultimo_pedido": cliente.ref_ultimo_pedido,
+            "cupo_credito": cliente.cupo_credito,
+            "consentimiento_aceptado": "true" if cliente.consentimiento_aceptado else "false",
+            "etapa": cliente.etapa.value,
+            "esperando_nit": "true" if cliente.esperando_nit else "false",
+            "nit_intentos": cliente.nit_intentos,
+            "kyc_verificado": "true" if cliente.kyc_verificado else "false",
+            "kyc_campo_pendiente": cliente.kyc_campo_pendiente,
+            "kyc_intentos": cliente.kyc_intentos,
+            "perfil_cargado": "true" if cliente.perfil_cargado else "false",
         }
         for r in registros:
             mismo_tel = cliente.telefono and str(r.get("telefono", "")).strip() == cliente.telefono
@@ -617,6 +803,26 @@ class BackendSheets(Backend):
         else:
             registros.append(nuevo)
         self._escribir_todo("Perfil_Cliente", registros)
+
+    def listar_condiciones(self) -> list[CondicionesComerciales]:
+        try:
+            filas = self._leer("Condiciones_Comerciales")
+        except Exception:
+            log.warning("Pestaña Condiciones_Comerciales no disponible")
+            return []
+        salida = []
+        for r in filas:
+            cid = str(r.get("id_cliente", "")).strip()
+            if not cid:
+                continue
+            salida.append(
+                CondicionesComerciales(
+                    id_cliente=cid,
+                    bodega_asignada=str(r.get("bodega_asignada", "")).strip().upper(),
+                    ajuste_precio_pct=_num(r.get("ajuste_precio_pct")),
+                )
+            )
+        return salida
 
     def listar_pagos_parciales(self, pedido_id: str) -> list[PagoParcial]:
         try:

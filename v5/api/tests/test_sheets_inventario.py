@@ -1,0 +1,87 @@
+"""Mapeo de columnas del export de Odoo al inventario (backend Sheets).
+
+Todo esto es lógica pura (sin llamar a la API de Google), así que se prueba
+directo sobre las funciones de mapeo.
+"""
+
+from ..backends.sheets import (
+    ALIAS_STOCK,
+    _indice_alias,
+    _norm_encabezado,
+    producto_desde_fila,
+)
+
+
+def test_normaliza_tildes_y_mayusculas():
+    assert _norm_encabezado("Categoría del Producto") == "categoria del producto"
+    assert _norm_encabezado("  Código de Barras  ") == "codigo de barras"
+
+
+def test_indice_alias_reconoce_columnas_de_odoo():
+    """Encabezados tal cual los pidió el usuario: Nombre, Código de Barras,
+    Marca, Referencia Interna, Precio de venta, Costo, Categoría del Producto."""
+    cabecera_hoja = [
+        "Nombre", "Código de Barras", "Marca", "Referencia Interna",
+        "Precio de venta", "Costo", "Categoría del Producto", "Existencias",
+    ]
+    normalizada = {_norm_encabezado(c): c for c in cabecera_hoja}
+    mapa = _indice_alias(normalizada)
+
+    assert mapa["name"] == "Nombre"
+    assert mapa["codigo_barras"] == "Código de Barras"
+    assert mapa["marca"] == "Marca"
+    assert mapa["default_code"] == "Referencia Interna"
+    assert mapa["list_price"] == "Precio de venta"
+    assert mapa["categoria"] == "Categoría del Producto"
+    assert mapa["stock_real"] == "Existencias"
+    # "Costo" no tiene alias definido: no debe colarse en ningún campo.
+    assert "Costo" not in mapa.values()
+
+
+def test_producto_desde_fila_export_odoo_real():
+    cabecera_hoja = [
+        "Nombre", "Código de Barras", "Marca", "Referencia Interna",
+        "Precio de venta", "Costo", "Categoría del Producto", "Existencias",
+    ]
+    normalizada = {_norm_encabezado(c): c for c in cabecera_hoja}
+    mapa = _indice_alias(normalizada)
+
+    fila = {
+        "Nombre": "Balata delantera Nissan Versa",
+        "Código de Barras": "7701234567890",
+        "Marca": "Nissan",
+        "Referencia Interna": "BAL-NV-01",
+        "Precio de venta": "320000",
+        "Costo": "210000",
+        "Categoría del Producto": "Frenos",
+        "Existencias": "45",
+    }
+    p = producto_desde_fila(fila, mapa)
+    assert p is not None
+    assert p.default_code == "BAL-NV-01"
+    assert p.name == "Balata delantera Nissan Versa"
+    assert p.marca == "Nissan"
+    assert p.categoria == "Frenos"
+    assert p.list_price == 320000
+    assert p.stock_real == 45
+    assert p.codigo_barras == "7701234567890"
+
+
+def test_producto_desde_fila_sin_referencia_no_se_incluye():
+    mapa = _indice_alias({"nombre": "Nombre"})
+    fila = {"Nombre": "Algo sin referencia"}
+    assert producto_desde_fila(fila, mapa) is None
+
+
+def test_alias_cubre_variantes_de_encabezado_de_stock():
+    # Cada alias debe quedar estable al normalizarlo de nuevo (sin tildes,
+    # minúsculas, espacios colapsados) para que la comparación funcione. Los
+    # alias canónicos con guion bajo (p.ej. "default_code") normalizan a
+    # espacio, y eso es intencional: así también reconocen el encabezado que
+    # el propio bot escribe al sincronizar stock.
+    for campo, alias in ALIAS_STOCK.items():
+        for a in alias:
+            normalizado = _norm_encabezado(a)
+            assert normalizado == _norm_encabezado(normalizado), (
+                f"alias inestable al normalizar: {campo}={a!r}"
+            )

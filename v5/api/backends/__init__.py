@@ -25,6 +25,8 @@ def construir_backend(config: Config | None = None) -> Backend:
         return BackendSheets(
             documento_id=config.sheets_documento_id,
             credenciales_json=config.sheets_credenciales_json,
+            inventario_documento_id=config.sheets_inventario_documento_id,
+            inventario_pestana=config.sheets_inventario_pestana,
         )
 
     if config.backend == "odoo":

@@ -330,10 +330,44 @@ def gate_tipo(
         return ResultadoGate(bloquear=False, texto=MENSAJE_CONTADO, cliente=cliente)
 
 
+def _resultado_ficha_adoptada(cliente: Cliente, config: Config | None) -> ResultadoGate:
+    """Ya se cargó una ficha (por NIT o por teléfono). Enruta según su estado:
+    bloqueado por cartera, crédito activo con cupo, o contado."""
+    from .modelos import TipoCliente
+
+    cliente.esperando_nit = False
+    cliente.nit_intentos = 0
+    cliente.etapa = EtapaFlujo.ASESORIA
+    if cliente.estado_cliente.value == "bloqueado":
+        texto = MENSAJE_BLOQUEADO_CARTERA.format(
+            saldo_deuda=cliente.saldo_deuda,
+            cartera_telefono=(config.cartera_telefono if config else "555 55 55"),
+        )
+        # El bloqueo sí frena la venta hasta regularizar; se mantiene la etapa
+        # avanzada pero se bloquea el turno con el aviso.
+        return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
+    if cliente.tipo == TipoCliente.CREDITO:
+        texto = MENSAJE_CREDITO_ACTIVO.format(cupo_credito=cliente.cupo_credito)
+        return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
+    # El NIT correspondía a un cliente de contado.
+    return ResultadoGate(bloquear=False, texto=MENSAJE_CONTADO, cliente=cliente)
+
+
 def gate_nit(
     backend: Backend, cliente: Cliente, texto_usuario: str, config: Config | None = None
 ) -> ResultadoGate:
-    """Tercer filtro (solo para crédito): valida el NIT enviado."""
+    """Tercer filtro (solo para crédito): valida el NIT enviado.
+
+    Dos caminos para reconocer el NIT:
+      1. Coincide con la ficha ya cargada por teléfono (producción/WhatsApp: el
+         número identifica al cliente).
+      2. El cliente aún no está identificado por teléfono y el NIT coincide con
+         alguna ficha de la base → se adopta esa ficha. Esto es lo que permite,
+         en la demo por Telegram desde un solo número, 'ser' distintos clientes
+         según el NIT que se escriba. La verificación de identidad la hace luego
+         el gate de KYC (pregunta de seguridad), así que adoptar por NIT no salta
+         ningún control.
+    """
     if not cliente.esperando_nit:
         return ResultadoGate(bloquear=False, cliente=cliente)
 
@@ -341,39 +375,32 @@ def gate_nit(
     if not nit:
         return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_NIT, cliente=cliente)
 
+    ficha = None
     if validar_nit(backend, nit, cliente):
-        # NIT correcto: restaurar tipo desde ficha y verificar estado
         ficha = resolver_ficha(backend, cliente)
-        if ficha:
-            aplicar_ficha(cliente, ficha)
-        cliente.esperando_nit = False
-        if cliente.estado_cliente.value == "bloqueado":
-            texto = MENSAJE_BLOQUEADO_CARTERA.format(
-                saldo_deuda=cliente.saldo_deuda,
-                cartera_telefono=(config.cartera_telefono if config else "555 55 55"),
-            )
-            return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
-        # Crédito activo
-        texto = MENSAJE_CREDITO_ACTIVO.format(cupo_credito=cliente.cupo_credito)
-        cliente.etapa = EtapaFlujo.ASESORIA
-        return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
-    else:
-        cliente.nit_intentos += 1
-        if cliente.nit_intentos >= _MAX_INTENTOS_NIT:
-            # Escape del bucle: se abandona el crédito y se sigue de contado
-            # para no dejar al cliente repitiendo el NIT indefinidamente.
-            from .modelos import TipoCliente
+    elif not cliente.id_cliente:
+        ficha = backend.obtener_ficha_por_nit(nit)
 
-            cliente.esperando_nit = False
-            cliente.nit_intentos = 0
-            cliente.tipo = TipoCliente.CONTADO
-            cliente.etapa = EtapaFlujo.ASESORIA
-            texto = MENSAJE_NIT_SIN_CUPO.format(
-                cartera_telefono=(config.cartera_telefono if config else "555 55 55"),
-            )
-            return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
-        # esperando_nit sigue True: el siguiente turno vuelve a intentar el NIT.
-        return ResultadoGate(bloquear=True, texto=MENSAJE_NIT_INCORRECTO, cliente=cliente)
+    if ficha:
+        aplicar_ficha(cliente, ficha)
+        return _resultado_ficha_adoptada(cliente, config)
+
+    cliente.nit_intentos += 1
+    if cliente.nit_intentos >= _MAX_INTENTOS_NIT:
+        # Escape del bucle: se abandona el crédito y se sigue de contado
+        # para no dejar al cliente repitiendo el NIT indefinidamente.
+        from .modelos import TipoCliente
+
+        cliente.esperando_nit = False
+        cliente.nit_intentos = 0
+        cliente.tipo = TipoCliente.CONTADO
+        cliente.etapa = EtapaFlujo.ASESORIA
+        texto = MENSAJE_NIT_SIN_CUPO.format(
+            cartera_telefono=(config.cartera_telefono if config else "555 55 55"),
+        )
+        return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
+    # esperando_nit sigue True: el siguiente turno vuelve a intentar el NIT.
+    return ResultadoGate(bloquear=True, texto=MENSAJE_NIT_INCORRECTO, cliente=cliente)
 
 
 # --- Fase 3: preguntas de seguridad (KYC) ------------------------------------

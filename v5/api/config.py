@@ -227,6 +227,12 @@ class Config:
     # --- reservas con vencimiento (Fase 7) -------------------------------------
     reserva_ttl_horas: float = field(default_factory=lambda: _num("RESERVA_TTL_HORAS", 24))
 
+    # --- cartera / crédito -------------------------------------------------------
+    cartera_telefono: str = field(default_factory=lambda: _txt("CARTERA_TELEFONO", "555 55 55"))
+
+    # --- flete (placeholder mientras no hay integración real con Odoo) --------
+    flete_pct: float = field(default_factory=lambda: _num("FLETE_PCT", 3.0))
+
     # --- logística de demo ----------------------------------------------------
     demo_minutos_entrega: float = field(
         default_factory=lambda: _num("DEMO_MINUTOS_ENTREGA", 10)
@@ -277,11 +283,22 @@ class Config:
     )
 
     # --- Google Sheets --------------------------------------------------------
+    # SHEETS_DOCUMENTO_ID = el Sheet OPERATIVO nuevo de v5 (clientes de crédito,
+    # condiciones, pedidos, carritos, envíos, consentimientos). NO es el de v4.
     sheets_documento_id: str = field(
         default_factory=lambda: _txt("SHEETS_DOCUMENTO_ID", "")
     )
     sheets_credenciales_json: str = field(
         default_factory=lambda: _txt("SHEETS_CREDENCIALES_JSON", "")
+    )
+    # Inventario en un Sheet APARTE (el que ya alimenta Odoo automáticamente).
+    # Si se deja vacío, el inventario se lee del mismo SHEETS_DOCUMENTO_ID. El
+    # bot trata este documento como solo-lectura: Odoo es el dueño del stock.
+    sheets_inventario_documento_id: str = field(
+        default_factory=lambda: _txt("SHEETS_INVENTARIO_DOCUMENTO_ID", "")
+    )
+    sheets_inventario_pestana: str = field(
+        default_factory=lambda: _txt("SHEETS_INVENTARIO_PESTANA", "Stock_Real")
     )
 
     # --- Odoo (cuando el cliente compre el plan de pago) ----------------------

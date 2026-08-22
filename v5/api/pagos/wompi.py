@@ -71,11 +71,23 @@ def validar_evento(config: Config, cuerpo: dict) -> EventoWompi:
     Si el checksum no coincide, `valido=False` y el llamador debe descartar
     el evento sin tocar ningún pedido — puede ser un tercero simulando a Wompi.
     """
+    transaccion = ((cuerpo.get("data") or {}).get("transaction")) or {}
+
+    # Falla-cerrado: sin secreto de eventos no se puede verificar NADA, así que
+    # todo evento se descarta. Si no, el checksum se calcularía contra secreto
+    # vacío y sería forjable con datos públicos → pagos falsos.
+    if not config.wompi_events_secret:
+        return EventoWompi(
+            valido=False, aprobado=False,
+            referencia=str(transaccion.get("reference") or ""),
+            monto_centavos=int(transaccion.get("amount_in_cents") or 0),
+            transaccion_id=str(transaccion.get("id") or ""),
+        )
+
     firma = cuerpo.get("signature") or {}
     propiedades: list[str] = firma.get("properties") or []
     checksum_recibido = str(firma.get("checksum") or "").lower()
     timestamp = cuerpo.get("timestamp")
-    transaccion = ((cuerpo.get("data") or {}).get("transaction")) or {}
 
     valores = []
     for ruta in propiedades:

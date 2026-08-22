@@ -1,4 +1,10 @@
-# Chatbot Odoo v4 — Motor propio en Python, n8n como tubería
+# Chatbot Odoo v5 — Motor propio en Python, n8n como tubería
+
+> Esta es la v5: evolución de v4 en un servicio Cloud Run aparte
+> (`chatbot-odoo-v5`), sin tocar el bot en producción. Agrega Habeas Data,
+> crédito/cupo/cartera, KYC, 2FA, pagos parciales por Wompi, catálogo por
+> vehículo (marca/modelo/año) con fotos, precio especial y bodega por cliente,
+> y flete. Ver `PLAN_V5.md` en la raíz del repo para el roadmap completo.
 
 ## Qué es
 
@@ -71,6 +77,187 @@ Todo en un `.env`. Cambiar de canal, de backend o de facturación es cambiar **u
 | `DEMO_MINUTOS_ENTREGA` | `10` | Comprime días a minutos para la demo |
 | `PAGO_AUTOVALIDAR` | `true` \| `false` | Demo aprueba solo; producción lo revisa el vendedor |
 | `IA_ORDEN` | `groq,nvidia,groq_respaldo` | Orden de rotación de proveedores de IA |
+| `PAGO` | `comprobante` \| `wompi` | Foto + revisión manual, o link de pago real (Wompi) |
+| `WOMPI_PUBLIC_KEY` / `WOMPI_INTEGRITY_SECRET` / `WOMPI_EVENTS_SECRET` | — | Llaves de Wompi (sandbox o producción, según cuáles pongas) |
+| `SHEETS_DOCUMENTO_ID` | ID del Sheet | El Sheet **operativo** de v5 (clientes, cartera, condiciones, pedidos) — NUEVO, no el de v4 |
+| `SHEETS_INVENTARIO_DOCUMENTO_ID` | ID del Sheet (opcional) | El Sheet de **inventario** si vive en otro documento (el que ya alimenta Odoo). Vacío = usa el mismo `SHEETS_DOCUMENTO_ID` |
+| `SHEETS_INVENTARIO_PESTANA` | `Stock_Real` (por defecto) | Nombre de la pestaña de inventario, si la tuya se llama distinto |
+| `CARTERA_TELEFONO` | `555 55 55` (demo) | Número al que se remite cuando hay bloqueo, cupo insuficiente o sobrepago |
+| `FLETE_PCT` | `3.0` | % del subtotal que se suma como flete (placeholder hasta integrar el cálculo real de Odoo) |
+| `RESERVA_TTL_HORAS` | `24` | Horas que se aparta el stock de un pedido antes de liberarlo si no se paga |
+| `GMAIL_USUARIO` / `GMAIL_APP_PASSWORD` | — | Envío del código 2FA por correo (gratis, SMTP de Gmail con app-password) |
+
+Ver la sección **"v5 — Google Sheets: inventario + operativo"** más abajo para
+la guía completa de qué pestañas crear y con qué columnas.
+
+---
+
+## v5 — Google Sheets: inventario (Odoo) + operativo (nuevo)
+
+**Regla de fondo:** en Odoo solo vive el módulo **Inventario** (las 50.000
+referencias). Todo lo demás — clientes de crédito, cartera, condiciones
+comerciales, pedidos, carritos, envíos, consentimientos — vive en un
+**Google Sheet nuevo y aparte**, que el bot sí lee y escribe. Son **dos
+documentos de Sheets distintos**, cada uno con su rol:
+
+| Documento | Quién lo llena | Quién escribe | Variable |
+|---|---|---|---|
+| **Inventario** | Tu automatización Odoo → Sheets (ya existente) | Solo lectura para el bot | `SHEETS_INVENTARIO_DOCUMENTO_ID` |
+| **Operativo** | El bot (clientes, pedidos, carritos…) + tú a mano (fichas de crédito, condiciones) | Lectura y escritura | `SHEETS_DOCUMENTO_ID` |
+
+Si dejas `SHEETS_INVENTARIO_DOCUMENTO_ID` vacío, el inventario se lee del
+mismo documento operativo, pestaña `Stock_Real` — útil para probar sin tener
+todavía el Sheet que alimenta Odoo. En cuanto lo configures, el bot **deja de
+escribir** en ese documento (línea `reemplazar_productos` en
+`api/backends/sheets.py`): no compite con la sincronización de Odoo.
+
+### 1. El Sheet de INVENTARIO (el que ya alimenta tu automatización de Odoo)
+
+El bot acepta **los encabezados tal cual los exporta Odoo**, sin que tengas
+que renombrar ninguna columna. Estos son los que mencionaste y sus alias
+reconocidos (ver `ALIAS_STOCK` en `api/backends/sheets.py` si necesitas
+agregar más variantes):
+
+| Tu columna en Odoo | Campo interno | Obligatoria |
+|---|---|---|
+| `Referencia Interna` | `default_code` | **Sí** — sin esto la fila se ignora |
+| `Nombre` | `name` | Sí |
+| `Precio de venta` | `list_price` | Sí |
+| `Existencias` / `Cantidad disponible` | `stock_real` | Sí |
+| `Marca` | `marca` | No — habilita buscar "balatas Nissan" |
+| (no tienes esta hoy: agrégala si quieres filtrar por modelo) | `modelo` | No |
+| `Categoría del Producto` | `categoria` | No — habilita buscar "filtros", "frenos" |
+| `Código de Barras` | `codigo_barras` | No |
+| (no tienes esta hoy) | `imagen_url` | No — si la agregas, el bot manda la foto al cliente |
+| `Costo` | *(no se usa)* | — el bot nunca expone el costo, solo el precio de venta |
+
+**No necesitas tocar tu Sheet de inventario para que esto funcione hoy** —
+Marca ya viene, y con eso el bot puede filtrar "balatas Nissan". `Modelo`,
+`imagen_url` y el rango de año (`Año Desde`/`Año Hasta`, mismo patrón) son
+opcionales: si más adelante las agregas como columnas nuevas en tu hoja de
+Odoo, el bot las reconoce solas sin ningún cambio de código.
+
+Rango de año: si agregas `Año Desde` / `Año Hasta` por producto, el bot filtra
+"repuestos para un Spark 2015" con precisión. Sin esas columnas, el filtro de
+año simplemente no aplica (no rompe nada).
+
+### 2. El Sheet OPERATIVO nuevo — pestañas a crear
+
+Crea un Google Sheet nuevo (no reutilices el de v4) y compártelo con la
+cuenta de servicio (o usa la misma cuenta que ya usa v4/v5 en Cloud Run —
+tiene los permisos). Estas son las pestañas y **encabezados exactos** (fila 1,
+tal cual, el bot los crea al escribir pero léelos primero para no fallar la
+primera vez):
+
+- `Clientes` — la crea sola el bot al primer chat. No la llenes a mano.
+- `Clientes_Seguridad` — **la llenas tú**: la base de clientes con crédito,
+  cupo y datos de KYC. Encabezados:
+  `id_cliente, nombre, celular, nit, tipo, estado, saldo_deuda, correo, direccion, ciudad, placa, ref_ultimo_pedido, cupo_credito`
+- `Condiciones_Comerciales` — **la llenas tú (opcional)**: precio especial y
+  bodega por cliente. Sin fila para un cliente = precio de lista + bodega por
+  dirección. Encabezados: `id_cliente, bodega_asignada, ajuste_precio_pct`
+  (`bodega_asignada` = `MED` / `BOG` / `CAL`; `ajuste_precio_pct` negativo
+  descuenta, positivo recarga, ej. `-8` = 8% de descuento)
+- `Consentimientos`, `Perfil_Cliente`, `Carritos`, `Pedidos`, `Envios`,
+  `Pagos_Parciales` — las crea/llena el bot solo. No las toques a mano.
+
+### 3. Cómo te registras tú para probar (regla clave para la demo)
+
+**En producción por WhatsApp** el número de celular identifica al cliente
+automáticamente — Meta exige que ya no sea un número compartido y el bot
+resuelve la ficha por `celular` en `Clientes_Seguridad` sin nada más. Esto
+**ya está construido** (`identificar()` en `api/flujo.py`), no hace falta
+tocar nada cuando pasen a WhatsApp.
+
+**Para la demo por Telegram desde tu único número:** agregué un mecanismo de
+autoregistro por NIT (`gate_nit` en `api/flujo.py`, cubierto por
+`test_gate_nit_adopta_ficha_por_nit_desde_numero_no_identificado`). Si tu
+número **no** tiene ficha todavía y eliges *Crédito*, el NIT que escribas se
+busca en toda la base — si coincide con alguna fila de `Clientes_Seguridad`,
+"te conviertes" en ese cliente para el resto de la conversación (nombre,
+cupo, cartera, condiciones, todo). Así, **desde tu mismo Telegram**, puedes
+vivir 20 casos distintos escribiendo un NIT distinto cada vez. Esto solo
+aplica mientras tu número no esté ya identificado — si tu número ya tiene
+ficha propia, el NIT solo valida contra esa ficha (no se puede "robar" otra
+identidad ya identificada, así el mecanismo no cruza a producción por
+WhatsApp con riesgo alguno).
+
+### 4. Veinte clientes de prueba con casos variados — para pegar en `Clientes_Seguridad`
+
+Filas listas para copiar y pegar (separa por tabulador o usa "Pegado
+especial → Solo valores" para que no arrastre formato). El primer bloque de
+columnas es `Clientes_Seguridad`; debajo está `Condiciones_Comerciales` para
+los que tienen precio especial o bodega fija. **Edita la fila `CLI-000020`
+con tu propio NIT/nombre** para tener también un caso "tuyo" reservado.
+
+| id_cliente | nombre | celular | nit | tipo | estado | saldo_deuda | correo | direccion | ciudad | placa | ref_ultimo_pedido | cupo_credito |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CLI-000001 | Carlos Mendoza | 3105551001 | 900123456 | credito | activo | 0 | carlos.mendoza.demo@gmail.com | Cra 15 #85-20, Bogotá | Bogotá | ABC123 | PED-000088 | 5000000 |
+| CLI-000002 | Lucía Restrepo | 3105551002 | 901987654 | credito | bloqueado | 2800000 | lucia.restrepo.demo@gmail.com | Cl 10 #43-12, Medellín | Medellín | XYZ789 | PED-000041 | 3000000 |
+| CLI-000003 | Andrés Quintero | 3105551003 | 800111222 | contado | activo | 0 | andres.quintero.demo@gmail.com | Av 6N #23-40, Cali | Cali | CAL456 | PED-000012 | 0 |
+| CLI-000004 | María Fernanda Hoyos | 3105551004 | 521234567 | contado | activo | 0 | maria.hoyos.demo@gmail.com | Cra 50 #72-18, Barranquilla | Barranquilla | BAQ221 |  | 0 |
+| CLI-000005 | Jorge Eliecer Páez | 3105551005 | 791112223 | contado | activo | 0 | jorge.paez.demo@gmail.com | Cl 5 #12-08, Bucaramanga | Bucaramanga | BGA330 | PED-000003 | 0 |
+| CLI-000006 | Diana Patricia Silva | 3105551006 | 900222333 | credito | activo | 0 | diana.silva.demo@gmail.com | Cl 80 #11-45, Bogotá | Bogotá | DPS112 |  | 200000 |
+| CLI-000007 | Ricardo Alfonso Beltrán | 3105551007 | 901333444 | credito | activo | 0 | ricardo.beltran.demo@gmail.com | Autopista Norte Km 21, Girardota | Girardota | RAB775 | PED-000055 | 20000000 |
+| CLI-000008 | Sandra Milena Ortiz | 3105551008 | 800444555 | credito | bloqueado | 4200000 | sandra.ortiz.demo@gmail.com | Av 4N #12-30, Cali | Cali | SMO990 |  | 4000000 |
+| CLI-000009 | Felipe Andrés Zuluaga | 3105551009 | 521555666 | contado | activo | 0 | felipe.zuluaga.demo@gmail.com | Cl 33 #70-10, Medellín | Medellín | FAZ441 |  | 0 |
+| CLI-000010 | Claudia Esperanza Rojas | 3105551010 | 791666777 | credito | activo | 0 | claudia.rojas.demo@gmail.com | Cra 7 #45-60, Bogotá | Bogotá | CER223 | PED-000071 | 1500000 |
+| CLI-000011 | Álvaro José Martínez | 3105551011 | 900777888 | contado | activo | 0 | alvaro.martinez.demo@gmail.com | Cl 30 #8-15, Cartagena | Cartagena | AJM667 |  | 0 |
+| CLI-000012 | Natalia Andrea Correa | 3105551012 | 901888999 | credito | activo | 0 | natalia.correa.demo@gmail.com | Cra 100 #5-20, Cali | Cali | NAC334 | PED-000029 | 8000000 |
+| CLI-000013 | Sergio Iván Duarte | 3105551013 | 800999000 | contado | activo | 0 | sergio.duarte.demo@gmail.com | Av 30 de Agosto #40-12, Pereira | Pereira | SID556 |  | 0 |
+| CLI-000014 | Paola Andrea Muñoz | 3105551014 | 521000111 | credito | activo | 0 | paola.munoz.demo@gmail.com | Cl 45 #20-33, Bucaramanga | Bucaramanga | PAM887 |  | 3500000 |
+| CLI-000015 | Wilson Fabián Torres | 3105551015 | 791111000 | credito | bloqueado | 900000 | wilson.torres.demo@gmail.com | Cra 5 #10-20, Ibagué | Ibagué | WFT223 |  | 1000000 |
+| CLI-000016 | Gloria Inés Cárdenas | 3105551016 | 900112200 | contado | activo | 0 | gloria.cardenas.demo@gmail.com | Cl 20 #15-40, Manizales | Manizales | GIC998 |  | 0 |
+| CLI-000017 | Mauricio Enrique Gómez | 3105551017 | 901223300 | credito | activo | 0 | mauricio.gomez.demo@gmail.com | Cra 13 #90-10, Bogotá | Bogotá | MEG112 | PED-000010 | 12000000 |
+| CLI-000018 | Yolanda del Carmen Ríos | 3105551018 | 800334400 | contado | activo | 0 | yolanda.rios.demo@gmail.com | Cl 40 #22-18, Villavicencio | Villavicencio | YCR445 |  | 0 |
+| CLI-000019 | Camilo Ernesto Vargas | 3105551019 | 521445500 | credito | activo | 0 | camilo.vargas.demo@gmail.com | Cl 65 #30-12, Medellín | Medellín | CEV778 |  | 50000 |
+| CLI-000020 | **← TU NOMBRE** | **← TU NÚMERO DE TELEGRAM** | **← UN NIT QUE TÚ ELIJAS** | credito | activo | 0 | tu.correo@gmail.com | tu dirección | tu ciudad | TUY000 |  | 10000000 |
+
+Casos que cubren (para probar rápido con el NIT correspondiente):
+- **900123456** → crédito activo, cupo amplio, en Bogotá con -8% (ver abajo).
+- **901987654** → crédito **bloqueado por cartera** (saldo pendiente).
+- **900222333** → crédito con **cupo bajísimo** ($200.000): arma un pedido de
+  cualquier balata y te va a rechazar por cupo, mandándote a Cartera.
+- **521445500** → cupo de $50.000: el caso más extremo de "cupo insuficiente".
+- **901333444** → cupo muy alto ($20.000.000): para probar pedidos grandes sin fricción.
+- Los `contado` (800111222, 521234567, 791112223…) → nunca pasan por
+  validación de cupo, van directo a pagar.
+- **← TU NIT** (fila 20) → tu caso personalizado, con crédito y cupo alto.
+
+`Condiciones_Comerciales` — precio especial y bodega fija para los que la
+tengan (deja sin fila a los que no, y les aplica precio de lista + bodega por
+dirección):
+
+| id_cliente | bodega_asignada | ajuste_precio_pct |
+|---|---|---|
+| CLI-000001 | BOG | -8 |
+| CLI-000002 | MED | 0 |
+| CLI-000007 | MED | -5 |
+| CLI-000010 | BOG | -5 |
+| CLI-000012 | CAL | -10 |
+| CLI-000017 | BOG | -12 |
+| CLI-000020 | BOG | -10 |
+
+### 5. Checklist para conectar tu inventario real
+
+1. Confirma que tu automatización Odoo → Sheets sigue viva y escribiendo en
+   una hoja con pestaña `Stock_Real` (o dime el nombre real y lo configuro en
+   `SHEETS_INVENTARIO_PESTANA`).
+2. Comparte ese Sheet con la cuenta de servicio de Cloud Run (mismo permiso
+   "Editor" que ya tiene el Sheet de v4 — aunque el bot solo lea de ahí, Sheets
+   exige el mismo nivel de acceso para leer vía API).
+3. Crea el Sheet **operativo nuevo**, comparte con la misma cuenta, y pega las
+   pestañas `Clientes_Seguridad` y `Condiciones_Comerciales` de arriba.
+4. En Cloud Run, configura:
+   ```
+   BACKEND=sheets
+   SHEETS_DOCUMENTO_ID=<id del Sheet operativo nuevo>
+   SHEETS_INVENTARIO_DOCUMENTO_ID=<id del Sheet que alimenta Odoo>
+   ```
+5. Redeploy (`gcloud run deploy chatbot-odoo-v5 --image ...`) y prueba
+   `consultar_stock` con una marca real de tu catálogo.
+
+---
 
 ### Cómo cambiar cada switch
 

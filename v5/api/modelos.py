@@ -41,6 +41,9 @@ class Producto(BaseModel):
     categoria: str = ""
     anio_desde: int = 0
     anio_hasta: int = 0
+    # Código de barras (EAN): opcional, pero si viene se puede buscar por él —
+    # útil cuando el cliente manda el código impreso en la caja del repuesto.
+    codigo_barras: str = ""
 
     def aplica_para_anio(self, anio: int) -> bool:
         """True si el producto sirve para ese año (o si no declara rango)."""
@@ -177,7 +180,10 @@ class Cliente(BaseModel):
     # --- v5: Habeas Data + ficha ---------------------------------------------
     id_cliente: str = ""
     nit: str = ""
-    tipo: TipoCliente = TipoCliente.CONTADO
+    # None es una bandera transitoria de gate_tipo: "todavía no respondió
+    # crédito/contado" (etapa=TIPO, esperando la primera respuesta del turno).
+    # No es lo mismo que CONTADO — colapsarlo saltaría la pregunta.
+    tipo: TipoCliente | None = TipoCliente.CONTADO
     estado_cliente: EstadoCliente = EstadoCliente.ACTIVO
     saldo_deuda: float = 0.0
     correo: str = ""

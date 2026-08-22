@@ -82,6 +82,19 @@ class Backend(ABC):
                 return f
         return None
 
+    def obtener_ficha_por_nit(self, nit: str) -> FichaCliente | None:
+        """Ficha cuyo NIT coincide (comparando solo dígitos, sin el de
+        verificación). Es lo que permite, en la demo por Telegram, que desde un
+        mismo número el usuario 'sea' distintos clientes según el NIT que
+        escriba; en producción por WhatsApp el número ya identifica al cliente."""
+        objetivo = re.sub(r"\D", "", nit or "")
+        if not objetivo:
+            return None
+        for f in self.listar_fichas():
+            if re.sub(r"\D", "", f.nit) == objetivo:
+                return f
+        return None
+
     def obtener_ficha_por_nombre(self, nombre: str) -> FichaCliente | None:
         from difflib import SequenceMatcher
 
