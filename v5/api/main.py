@@ -281,18 +281,29 @@ async def admin_fichas(x_api_key: str | None = Header(default=None),
 
 
 @app.get("/admin/inventario", tags=["sistema"])
-async def admin_inventario(x_api_key: str | None = Header(default=None),
+async def admin_inventario(q: str = "", x_api_key: str | None = Header(default=None),
                            api_key: str | None = None):
     """Diagnóstico de solo lectura: cuántos productos hay REALMENTE en el
-    catálogo (el mismo que usa consultar_stock) y una muestra. Para
-    confirmar si el sync de Odoo ya está llenando el inventario o si sigue
-    vacío. No modifica nada."""
+    catálogo (el mismo que usa consultar_stock) y una muestra — o, si se pasa
+    `q`, los productos cuyo nombre/referencia contienen ese texto (para
+    confirmar si algo puntual está cargado y con qué datos exactos, sin
+    pasar por el chat). No modifica nada."""
     _verificar_token(x_api_key or api_key)
     backend = obtener_backend()
     productos = await asyncio.to_thread(backend.listar_productos)
+    if q:
+        from .herramientas.catalogo import normalizar
+        objetivo = normalizar(q)
+        coincidencias = [
+            p for p in productos
+            if objetivo in normalizar(p.name) or objetivo in normalizar(p.default_code)
+        ]
+    else:
+        coincidencias = productos[:10]
     return {
         "ok": True,
         "total": len(productos),
+        "coincidencias": len(coincidencias) if q else None,
         "muestra": [
             {
                 "default_code": p.default_code, "name": p.name,
@@ -300,7 +311,7 @@ async def admin_inventario(x_api_key: str | None = Header(default=None),
                 "anio_desde": p.anio_desde, "anio_hasta": p.anio_hasta,
                 "stock_real": p.stock_real,
             }
-            for p in productos[:10]
+            for p in coincidencias[:30]
         ],
     }
 
