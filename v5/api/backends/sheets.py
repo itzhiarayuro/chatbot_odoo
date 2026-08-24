@@ -343,17 +343,14 @@ class BackendSheets(Backend):
         return salida
 
     def reemplazar_productos(self, productos: list[Producto]) -> int:
-        # Si el inventario vive en otro documento, es Odoo quien lo mantiene
-        # (vía su automatización a Sheets): el bot NO lo reescribe, para no
-        # pelear con esa sincronización ni fallar por permisos de solo-lectura.
-        if self.inventario_documento_id != self.documento_id:
-            log.info(
-                "Inventario en documento externo (Odoo lo administra); se ignora "
-                "reemplazar_productos (%d productos).", len(productos),
-            )
-            return 0
+        # El inventario se escribe SIEMPRE en el documento/pestaña de inventario
+        # (que puede ser distinto del operativo). Odoo alimenta este catálogo por
+        # webhook a `/stock/sync` — es el bot quien escribe la hoja, no Odoo
+        # directamente, así que aquí no hay ninguna sincronización externa con la
+        # cual pelear. (Requiere que la cuenta de servicio sea editora de esa
+        # hoja; si es de solo lectura, la escritura falla y el flush reencola.)
         self._escribir_todo(
-            "Stock_Real",
+            self.inventario_pestana,
             [
                 {
                     "default_code": p.default_code,
@@ -370,6 +367,7 @@ class BackendSheets(Backend):
                 }
                 for p in productos
             ],
+            documento_id=self.inventario_documento_id,
         )
         return len(productos)
 

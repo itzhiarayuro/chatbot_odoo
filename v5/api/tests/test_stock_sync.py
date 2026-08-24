@@ -5,7 +5,15 @@ escritura. `_mezclar_catalogo` es la parte pura: une el catálogo actual con lo
 pendiente, deduplicando por default_code. Aquí se prueba sin async ni Sheets.
 """
 
-from ..main import _mezclar_catalogo
+import asyncio
+
+from fastapi.testclient import TestClient
+
+from .. import main as main_module
+from ..backends import fijar_backend
+from ..backends.memoria import BackendMemoria
+from ..config import Config
+from ..main import _mezclar_catalogo, _texto_o_vacio, _texto_relacion
 from ..modelos import Producto
 
 
@@ -42,3 +50,108 @@ def test_buffer_vacio_devuelve_el_catalogo_tal_cual():
     actuales = [_p("A", 5), _p("B", 10)]
     resultado = _mezclar_catalogo(actuales, {})
     assert len(resultado) == 2
+
+
+# --- Normalización de campos relacionales de Odoo (marca/categoría/barcode) --
+
+def test_texto_o_vacio():
+    assert _texto_o_vacio(False) == ""
+    assert _texto_o_vacio(None) == ""
+    assert _texto_o_vacio("7701234567890") == "7701234567890"
+    assert _texto_o_vacio(123) == "123"
+
+
+def test_texto_relacion_vacio():
+    assert _texto_relacion(False) == ""
+    assert _texto_relacion(None) == ""
+    assert _texto_relacion([]) == ""
+
+
+def test_texto_relacion_many2one_par_id_nombre():
+    # Forma típica de un many2one exportado por Odoo: [id, "Nombre"].
+    assert _texto_relacion([12, "Correas"]) == "Correas"
+
+
+def test_texto_relacion_many2many_lista_de_nombres():
+    # product_tag_ids como lista de nombres: se toma el primero (un producto,
+    # una sola marca en el catálogo del bot).
+    assert _texto_relacion(["IDEAL", "OTRA"]) == "IDEAL"
+
+
+def test_texto_relacion_many2many_lista_de_pares():
+    assert _texto_relacion([[5, "IDEAL"], [6, "OTRA"]]) == "IDEAL"
+
+
+def test_texto_relacion_lista_de_dicts():
+    assert _texto_relacion([{"id": 5, "name": "IDEAL"}]) == "IDEAL"
+
+
+def test_texto_relacion_string_simple():
+    assert _texto_relacion("IDEAL") == "IDEAL"
+
+
+# --- /stock/sync: preserva marca/categoría/barcode cuando Odoo manda vacío --
+
+def _cliente_de_prueba():
+    backend = BackendMemoria()
+    fijar_backend(backend)
+    main_module._config = Config()  # MODO_SIMULADO=true en conftest: sin token, pasa
+    main_module._buffer_lock = asyncio.Lock()
+    main_module._stock_pendiente.clear()
+    client = TestClient(main_module.app)
+    return client, backend
+
+
+def test_stock_sync_llena_marca_categoria_barcode():
+    client, _backend = _cliente_de_prueba()
+    payload = {
+        "default_code": "06I011493",
+        "name": "TENSOR CORREA REP. HD. ATOS/KIA",
+        "list_price": 39500.0,
+        "qty_available": 123.0,
+        "barcode": "7701234567890",
+        "categ_id": [12, "Correas"],
+        "product_tag_ids": ["IDEAL"],
+    }
+    r = client.post("/stock/sync", json={**payload, "name": "TENSOR CORREA PICANTO 2015"})
+    assert r.status_code == 200
+
+    p = main_module._stock_pendiente["06I011493"]
+    assert p.marca == "IDEAL"
+    assert p.categoria == "Correas"
+    assert p.codigo_barras == "7701234567890"
+    assert p.stock_real == 123
+    # modelo/año inferidos del nombre (Odoo no los manda)
+    assert p.modelo == "PICANTO"
+    assert p.anio_desde == 2015
+    assert p.anio_hasta == 2015
+
+
+def test_stock_sync_no_borra_marca_existente_si_odoo_manda_vacio():
+    client, backend = _cliente_de_prueba()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="06I011493", name="Viejo", list_price=1000, stock_real=1,
+            marca="IDEAL", categoria="Correas", codigo_barras="7701234567890",
+        )
+    ])
+    # Odoo no siempre resuelve estos campos: llegan en false/[] como en el
+    # ejemplo real del cron.
+    payload = {
+        "default_code": "06I011493",
+        "name": "TENSOR CORREA REP. HD. ATOS/KIA",
+        "list_price": 39500.0,
+        "qty_available": 123.0,
+        "barcode": False,
+        "categ_id": False,
+        "product_tag_ids": [],
+    }
+    r = client.post("/stock/sync", json=payload)
+    assert r.status_code == 200
+
+    p = main_module._stock_pendiente["06I011493"]
+    assert p.marca == "IDEAL"  # no se borró
+    assert p.categoria == "Correas"
+    assert p.codigo_barras == "7701234567890"
+    assert p.stock_real == 123  # esto sí se actualizó
+    assert p.list_price == 39500.0

@@ -16,6 +16,7 @@ import asyncio
 import hmac
 import logging
 import time
+from typing import Any
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Request, status
@@ -34,6 +35,7 @@ from .flujo import (
     gate_registro,
     identificar,
 )
+from .inventario import inferir_vehiculo
 from .herramientas import todas as todas_las_herramientas
 from .herramientas.perfil import obtener_perfil, tocar_perfil
 from .herramientas.registro import Contexto
@@ -166,6 +168,12 @@ class ItemStock(BaseModel):
     name: str = ""
     list_price: float = 0.0
     qty_available: float = 0.0
+    # Campos de filtro por vehículo, opcionales — Odoo los manda como False
+    # cuando están vacíos, o en distintas formas según el campo relacional
+    # (many2one/many2many). Se normalizan en `_texto_relacion`/`_texto_o_vacio`.
+    barcode: Any = False
+    categ_id: Any = False
+    product_tag_ids: Any = []
 
 
 class EntradaStockSync(BaseModel):
@@ -643,6 +651,39 @@ async def reservas_tick(
 # ---------------------------------------------------------------------------
 
 
+def _texto_o_vacio(valor: Any) -> str:
+    """Odoo manda `false` cuando un campo simple (texto) está vacío."""
+    if valor is False or valor is None:
+        return ""
+    return str(valor).strip()
+
+
+def _texto_relacion(valor: Any) -> str:
+    """Normaliza un campo many2one/many2many de Odoo a un solo texto: puede
+    llegar como False, un id, [id, "Nombre"], una lista de nombres, o una
+    lista de [id, "Nombre"]. Se toma el PRIMER valor — un producto tiene una
+    sola marca/categoría en el catálogo, aunque en Odoo el campo admita
+    varios (p.ej. product_tag_ids)."""
+    if not valor:
+        return ""
+    if isinstance(valor, str):
+        return valor.strip()
+    if isinstance(valor, (int, float)):
+        return str(valor)
+    if isinstance(valor, (list, tuple)) and valor:
+        # many2one tal cual lo manda Odoo: el par ES el valor, no una lista
+        # de candidatos — ej. categ_id = [12, "Correas"].
+        if len(valor) == 2 and isinstance(valor[0], (int, float)) and isinstance(valor[1], str):
+            return valor[1].strip()
+        # many2many (o una lista cruda): se toma el primer elemento y se
+        # resuelve igual que arriba (puede ser un nombre, un id, un par o un
+        # dict), recursivo para soportar listas de pares [[id,nombre], ...].
+        return _texto_relacion(valor[0])
+    if isinstance(valor, dict):
+        return str(valor.get("name") or valor.get("display_name") or "").strip()
+    return ""
+
+
 def _mezclar_catalogo(
     actuales: list[Producto], pendientes: dict[str, Producto]
 ) -> list[Producto]:
@@ -734,14 +775,41 @@ async def stock_sync(
     global _flush_task
     disparar_ya = False
     if entrantes:
+        # Odoo no siempre resuelve categ_id/product_tag_ids/barcode en cada
+        # webhook (llegan `false`/`[]`) — sin esto, cada actualización de
+        # stock borraría la marca/categoría ya conocida del producto, porque
+        # el flush reemplaza la fila completa (`_mezclar_catalogo`). Se
+        # preserva el valor existente cuando el nuevo viene vacío.
+        existentes = {
+            p.default_code: p
+            for p in await asyncio.to_thread(backend.listar_productos)
+        }
         assert _buffer_lock is not None
         async with _buffer_lock:
             for item in entrantes:
+                previo = existentes.get(item.default_code) or _stock_pendiente.get(item.default_code)
+                marca = _texto_relacion(item.product_tag_ids) or (previo.marca if previo else "")
+                categoria = _texto_relacion(item.categ_id) or (previo.categoria if previo else "")
+                codigo_barras = _texto_o_vacio(item.barcode) or (previo.codigo_barras if previo else "")
+                # Odoo (plan gratuito) no tiene modelo ni año: se infieren del
+                # nombre con reglas de texto (sin IA, una vez por producto). Si
+                # no se puede inferir, se conserva lo que ya hubiera.
+                modelo_inf, desde_inf, hasta_inf = inferir_vehiculo(item.name)
+                modelo = modelo_inf or (previo.modelo if previo else "")
+                anio_desde = desde_inf or (previo.anio_desde if previo else 0)
+                anio_hasta = hasta_inf or (previo.anio_hasta if previo else 0)
                 _stock_pendiente[item.default_code] = Producto(
                     default_code=item.default_code,
                     name=item.name,
                     list_price=item.list_price,
                     stock_real=int(item.qty_available),
+                    marca=marca,
+                    modelo=modelo,
+                    categoria=categoria,
+                    anio_desde=anio_desde,
+                    anio_hasta=anio_hasta,
+                    imagen_url=previo.imagen_url if previo else "",
+                    codigo_barras=codigo_barras,
                 )
             disparar_ya = len(_stock_pendiente) >= _STOCK_TOPE_BUFFER
 

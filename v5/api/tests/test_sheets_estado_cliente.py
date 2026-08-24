@@ -104,12 +104,14 @@ def test_condiciones_comerciales_vacias_no_rompe():
     assert b.listar_condiciones() == []
 
 
-def test_reemplazar_productos_no_escribe_si_inventario_es_externo():
-    """Cuando el inventario vive en el documento que ya alimenta Odoo, el bot
-    no debe reescribirlo (evita pelear con esa sincronización)."""
+def test_reemplazar_productos_escribe_en_el_documento_de_inventario():
+    """Odoo alimenta el inventario por webhook a /stock/sync — es el bot quien
+    escribe la hoja de inventario (documento y pestaña de inventario), no Odoo
+    directamente. La escritura debe apuntar a ESE documento, no al operativo."""
     b = BackendSheets(
         documento_id="doc-operativo",
         inventario_documento_id="doc-inventario-odoo",
+        inventario_pestana="Stock_Real",
     )
     escrituras = []
     b._escribir_todo = lambda *a, **k: escrituras.append((a, k))  # type: ignore[method-assign]
@@ -117,11 +119,15 @@ def test_reemplazar_productos_no_escribe_si_inventario_es_externo():
     from ..modelos import Producto
 
     n = b.reemplazar_productos([Producto(default_code="X1", name="Algo")])
-    assert n == 0
-    assert escrituras == []
+    assert n == 1
+    assert len(escrituras) == 1
+    args, kwargs = escrituras[0]
+    assert args[0] == "Stock_Real"  # pestaña de inventario
+    assert kwargs.get("documento_id") == "doc-inventario-odoo"
 
 
-def test_reemplazar_productos_si_escribe_cuando_es_el_mismo_documento():
+def test_reemplazar_productos_documento_unico():
+    """Un solo documento: escribe en Stock_Real de ese mismo documento."""
     b = BackendSheets(documento_id="doc-unico")
     escrituras = []
     b._escribir_todo = lambda *a, **k: escrituras.append((a, k))  # type: ignore[method-assign]
@@ -131,3 +137,6 @@ def test_reemplazar_productos_si_escribe_cuando_es_el_mismo_documento():
     n = b.reemplazar_productos([Producto(default_code="X1", name="Algo")])
     assert n == 1
     assert len(escrituras) == 1
+    args, kwargs = escrituras[0]
+    assert args[0] == "Stock_Real"
+    assert kwargs.get("documento_id") == "doc-unico"
