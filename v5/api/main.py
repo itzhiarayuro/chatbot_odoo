@@ -65,11 +65,21 @@ _notificador: Notificador | None = None
 # cada uno desborda la cuota (60/min) y crea condiciones de carrera. En vez de
 # eso, acumulamos aquí y escribimos el catálogo completo de una sola vez con un
 # debounce corto: la ráfaga entera se colapsa en 1 lectura + 1 escritura.
+#
+# Con catálogos grandes (Odoo re-sincronizando 50k productos, uno por webhook)
+# cada flush reescribe el catálogo ACUMULADO completo — con miles de filas eso
+# ya son varias llamadas de escritura por lote (ver `_lotes_de_escritura`), no
+# una sola. Un tope de buffer bajo (100) dispara un flush casi por cada
+# ráfaga corta y satura la cuota de 60 escrituras/min de Sheets (confirmado en
+# vivo: 429 "RATE_LIMIT_EXCEEDED" repetido durante una carga inicial de 50k).
+# Con un tope alto, cada flush cubre miles de productos nuevos de una vez,
+# bajando drásticamente cuántas reescrituras completas hacen falta para
+# terminar la carga.
 _stock_pendiente: dict[str, "Producto"] = {}
 _flush_task: asyncio.Task | None = None
 _buffer_lock: asyncio.Lock | None = None  # se crea en el ciclo de vida
-_STOCK_DEBOUNCE_S = 8.0
-_STOCK_TOPE_BUFFER = 100
+_STOCK_DEBOUNCE_S = 30.0
+_STOCK_TOPE_BUFFER = 3000
 
 # --- catálogo caliente en memoria ------------------------------------------
 # Leer miles de productos de Sheets en vivo tarda 1-5 s. Un refresco periódico
