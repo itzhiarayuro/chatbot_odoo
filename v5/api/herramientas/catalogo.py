@@ -199,11 +199,17 @@ class EntradaConsultarStock(BaseModel):
     )
     marca: str = Field(
         default="",
-        description="Marca del vehículo si el cliente la dio: 'Nissan', 'Chevrolet'.",
+        description=(
+            "NO es la marca del vehículo (Nissan, Kia, Hyundai...) — este "
+            "negocio solo vende para esas marcas, filtrar por eso no sirve de "
+            "nada. Es una ETIQUETA/calidad interna del producto (ej. 'IDEAL'), "
+            "úsala solo si el cliente la menciona explícitamente por ese "
+            "nombre. Para el vehículo del cliente usa 'modelo' y 'anio'."
+        ),
     )
     modelo: str = Field(
         default="",
-        description="Modelo del vehículo si el cliente lo dio: 'Versa', 'Spark'.",
+        description="Modelo del vehículo si el cliente lo dio: 'Soul', 'Tucson', 'Versa'.",
     )
     categoria: str = Field(
         default="",
@@ -267,10 +273,11 @@ def herramientas() -> list[Herramienta]:
             descripcion=(
                 "Busca en el inventario y devuelve nombre, referencia, precio (ya con "
                 "el precio especial del cliente si tiene) y la foto del producto si "
-                "existe. Puedes filtrar por vehículo: pasa 'marca', 'modelo', "
-                "'categoria' y/o 'anio' cuando el cliente los mencione. Úsala siempre "
-                "que pregunten por un producto, un precio o si hay existencias. Pasa "
-                "lo que el cliente pidió tal cual."
+                "existe. Puedes filtrar por 'modelo', 'categoria' y/o 'anio' del "
+                "vehículo cuando el cliente los mencione — 'marca' NO es la marca del "
+                "vehículo, no la uses para eso (ver su descripción). Úsala siempre que "
+                "pregunten por un producto, un precio o si hay existencias. Pasa lo "
+                "que el cliente pidió tal cual."
             ),
             esquema=EntradaConsultarStock,
             ejecutar=_consultar_stock,
