@@ -84,6 +84,45 @@ def test_guardar_cliente_actualiza_no_duplica():
     assert almacen.tablas["Clientes"][0]["etapa"] == "KYC"
 
 
+def test_guardar_cliente_no_duplica_cuando_el_telefono_llega_despues():
+    """Regresión: Telegram/n8n no siempre reenvía el teléfono en cada
+    mensaje. Si el primer turno se guarda sin teléfono (solo chat_id) y un
+    turno posterior sí trae teléfono, debe ACTUALIZAR esa misma fila, no
+    crear una fila nueva — si no, la fila vieja queda huérfana y un turno
+    futuro sin teléfono puede volver a levantarla, haciendo que el bot
+    'olvide' el progreso (p.ej. vuelva a pedir la identificación)."""
+    almacen = _FalsoAlmacen()
+    b = _backend_con_almacen(almacen)
+
+    # Primer turno: n8n no mandó teléfono todavía.
+    cliente = Cliente(telefono="", canal="telegram", chat_id="55")
+    cliente.etapa = EtapaFlujo.TIPO
+    cliente.esperando_nit = True
+    b.guardar_cliente(cliente)
+    assert len(almacen.tablas["Clientes"]) == 1
+
+    # Turno siguiente: mismo chat, ahora SÍ llega el teléfono, y el cliente ya
+    # avanzó (identificación validada).
+    cliente2 = Cliente(telefono="3105559999", canal="telegram", chat_id="55")
+    cliente2.etapa = EtapaFlujo.ASESORIA
+    cliente2.esperando_nit = False
+    cliente2.id_cliente = "CLI-000099"
+    b.guardar_cliente(cliente2)
+
+    assert len(almacen.tablas["Clientes"]) == 1  # no se duplicó
+    fila = almacen.tablas["Clientes"][0]
+    assert fila["telefono"] == "3105559999"
+    assert fila["etapa"] == "ASESORIA"
+    assert fila["id_cliente"] == "CLI-000099"
+
+    # Y ahora un turno SIN teléfono (n8n lo omitió de nuevo) debe encontrar
+    # la MISMA fila avanzada por chat_id, no una vieja fila atascada en TIPO.
+    recargado = b.obtener_cliente_por_chat("telegram", "55")
+    assert recargado is not None
+    assert recargado.etapa == EtapaFlujo.ASESORIA
+    assert recargado.esperando_nit is False
+
+
 def test_condiciones_comerciales_se_leen():
     almacen = _FalsoAlmacen()
     almacen.tablas["Condiciones_Comerciales"] = [

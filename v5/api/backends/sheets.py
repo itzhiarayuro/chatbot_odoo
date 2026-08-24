@@ -491,10 +491,19 @@ class BackendSheets(Backend):
         }
         for r in registros:
             mismo_tel = cliente.telefono and str(r.get("telefono", "")).strip() == cliente.telefono
+            # Match por chat_id+canal SIEMPRE, no solo cuando cliente.telefono
+            # está vacío: Telegram/n8n no siempre reenvía el teléfono en cada
+            # mensaje. Si esto se limitaba a "sin teléfono", el primer turno
+            # en que el teléfono SÍ llegaba no encontraba la fila ya existente
+            # (guardada antes sin teléfono) y creaba una fila NUEVA duplicada
+            # — dejando la vieja fila huérfana, todavía en TIPO/esperando_nit.
+            # En un turno posterior sin teléfono, `obtener_cliente_por_chat`
+            # podía volver a levantar esa fila vieja y el bot "olvidaba" que
+            # ya había validado la identificación, pidiéndola de nuevo.
             mismo_chat = (
-                not cliente.telefono
-                and str(r.get("chat_id", "")).strip() == cliente.chat_id
+                str(r.get("chat_id", "")).strip() == cliente.chat_id
                 and str(r.get("canal", "")).strip() == cliente.canal
+                and cliente.chat_id
             )
             if mismo_tel or mismo_chat:
                 nuevo["creado_en"] = r.get("creado_en") or nuevo["creado_en"]
