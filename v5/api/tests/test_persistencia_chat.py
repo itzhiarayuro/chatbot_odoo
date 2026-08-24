@@ -37,18 +37,21 @@ def test_consentimiento_persiste_entre_turnos():
     assert cliente.consentimiento_aceptado is True
 
 
-def test_tipo_cliente_persiste_y_no_repite_pregunta():
+def test_identificacion_persiste_y_no_repite_pregunta():
+    """El bot pide un solo dato (cédula/NIT) y nunca pregunta ni anuncia
+    crédito/contado — eso se resuelve internamente contra la ficha."""
     client, backend = _cliente_de_prueba()
     body = {"canal": "telegram", "chat_id": "turno-2", "telefono": "3105551003"}  # Andrés, contado
 
     client.post("/chat", json={**body, "texto": "hola"})
     client.post("/chat", json={**body, "texto": "Acepto"})
-    r3 = client.post("/chat", json={**body, "texto": "Contado"})
+    r3 = client.post("/chat", json={**body, "texto": "hola"})
     assert r3.status_code == 200
-    respuesta = r3.json()["respuesta"]
-    # Si la etapa TIPO no persistió, este turno vuelve a preguntar
-    # crédito/contado en vez de avanzar.
-    assert "Crédito" not in respuesta or "Contado" not in respuesta
+    assert "Crédito" not in r3.json()["respuesta"] and "Contado" not in r3.json()["respuesta"]
+
+    r4 = client.post("/chat", json={**body, "texto": "800111222"})  # NIT real de Andrés
+    respuesta = r4.json()["respuesta"]
+    assert "credito" not in respuesta.lower() and "crédito" not in respuesta.lower()
 
     cliente = backend.obtener_cliente_por_telefono("3105551003")
     assert cliente is not None
@@ -56,21 +59,21 @@ def test_tipo_cliente_persiste_y_no_repite_pregunta():
 
 
 def test_credito_pide_nit_y_lo_valida_entre_turnos():
-    """Regresión: 'Credito' y el NIT comparten etapa=TIPO. Sin una bandera
-    explícita, el turno donde el cliente escribe el NIT se malinterpretaba
-    como una respuesta inválida a '¿crédito o contado?' y el bot volvía a
-    preguntar eso en vez de validar el NIT — se vio en vivo contra el
-    servicio desplegado antes de este fix."""
+    """Regresión: la pregunta de identificación y el NIT comparten
+    etapa=TIPO. Sin una bandera explícita, el turno donde el cliente escribe
+    el NIT se malinterpretaba como una respuesta inválida y el bot volvía a
+    preguntar en vez de validar el NIT — se vio en vivo contra el servicio
+    desplegado antes de este fix."""
     client, backend = _cliente_de_prueba()
     body = {"canal": "telegram", "chat_id": "turno-3", "telefono": "3105551001"}  # Carlos, crédito
 
     client.post("/chat", json={**body, "texto": "hola"})
     client.post("/chat", json={**body, "texto": "Acepto"})
-    client.post("/chat", json={**body, "texto": "Credito"})
+    client.post("/chat", json={**body, "texto": "hola"})  # dispara la pregunta de ID
     r = client.post("/chat", json={**body, "texto": "900123456"})  # NIT real de Carlos
 
     respuesta = r.json()["respuesta"]
-    assert "Crédito" not in respuesta or "Contado" not in respuesta  # no repreguntó tipo
+    assert "Crédito" not in respuesta and "Contado" not in respuesta  # no repreguntó ni anunció
     cliente = backend.obtener_cliente_por_telefono("3105551001")
     assert cliente.esperando_nit is False
     assert cliente.etapa.value in ("KYC", "ASESORIA")

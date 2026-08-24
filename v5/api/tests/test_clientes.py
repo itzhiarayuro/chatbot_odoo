@@ -7,17 +7,19 @@ from ..flujo import (
     MENSAJE_HABEAS,
     MENSAJE_RECHAZO,
     MENSAJE_BLOQUEADO_CARTERA,
-    MENSAJE_CREDITO_ACTIVO,
-    MENSAJE_CONTADO,
+    MENSAJE_IDENTIFICACION_OK,
     MENSAJE_NIT_INCORRECTO,
-    MENSAJE_PEDIR_NIT,
-    MENSAJE_TIPO,
+    MENSAJE_PEDIR_ID,
+    MENSAJE_REGISTRO_CIUDAD,
+    MENSAJE_REGISTRO_CORREO,
+    MENSAJE_REGISTRO_LISTO,
+    MENSAJE_REGISTRO_NOMBRE,
     gate_consentimiento,
+    gate_identificacion,
     gate_nit,
-    gate_tipo,
+    gate_registro,
     identificar,
     interpretar_consentimiento,
-    interpretar_tipo,
     validar_nit,
 )
 from ..herramientas.clientes import (
@@ -142,18 +144,7 @@ def test_no_duplica_ficha_existente(config, backend):
     assert len(backend.listar_fichas()) == n
 
 
-# --- Fase 2: Tipo de cliente + bloqueo por cartera ---
-
-def test_interpretar_tipo():
-    assert interpretar_tipo("Crédito") == "credito"
-    assert interpretar_tipo("crédito") == "credito"
-    assert interpretar_tipo("fiado") == "credito"
-    assert interpretar_tipo("Contado") == "contado"
-    assert interpretar_tipo("efectivo") == "contado"
-    assert interpretar_tipo("pago") == "contado"
-    assert interpretar_tipo("hola") is None
-    assert interpretar_tipo("") is None
-
+# --- Fase 2: identificación (cédula/NIT) + tipo resuelto internamente ---
 
 def test_validar_nit(backend):
     # Cliente Carlos Mendoza (CLI-000001) tiene NIT 900123456
@@ -167,36 +158,35 @@ def test_validar_nit(backend):
     assert validar_nit(backend, "", cliente) is False
 
 
-def test_gate_tipo_credito_activo(backend):
-    """Carlos Mendoza: crédito ACTIVO → pide NIT, valida, avanza a ASESORIA."""
+def test_gate_identificacion_credito_activo(backend):
+    """Carlos Mendoza: crédito ACTIVO — se pide un solo dato (identificación),
+    se valida contra la ficha y se avanza a ASESORIA sin anunciar el tipo."""
     cliente = Cliente(canal="telegram", chat_id="201", telefono="3105551001")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
     assert cliente.tipo == TipoCliente.CREDITO
     assert cliente.estado_cliente == EstadoCliente.ACTIVO
 
-    # Primera llamada: pregunta tipo
-    r = gate_tipo(backend, cliente, "hola")
+    # Primera llamada: pide la identificación (no pregunta crédito/contado)
+    r = gate_identificacion(backend, cliente, "hola")
     assert r.bloquear
-    assert r.texto == MENSAJE_TIPO
+    assert r.texto == MENSAJE_PEDIR_ID
     assert cliente.etapa.value == "TIPO"
+    assert cliente.esperando_nit is True
 
-    # Responde "Crédito" → pide NIT
-    r = gate_tipo(backend, cliente, "Crédito")
-    assert r.bloquear
-    assert r.texto == MENSAJE_PEDIR_NIT
-    # cliente.tipo queda en None como flag de "esperando NIT"
-
-    # Envía NIT correcto → valida y avanza
+    # Envía el NIT correcto → valida y avanza, sin mencionar "crédito"
     r = gate_nit(backend, cliente, "900123456")
     assert not r.bloquear
-    assert "cupo de crédito disponible" in r.texto
-    assert "5,000,000" in r.texto.replace(".", ",")  # cupo de Carlos
+    assert r.texto == MENSAJE_IDENTIFICACION_OK
+    assert "credito" not in r.texto.lower() and "crédito" not in r.texto.lower()
     assert cliente.etapa.value == "ASESORIA"
+    assert cliente.tipo == TipoCliente.CREDITO  # conocido internamente
+    assert cliente.cupo_credito == 5_000_000
 
 
-def test_gate_tipo_credito_bloqueado(backend):
-    """Lucía Restrepo: crédito BLOQUEADO → pide NIT, valida, BLOQUEA con mensaje Cartera."""
+def test_gate_identificacion_credito_bloqueado(backend):
+    """Lucía Restrepo: crédito BLOQUEADO → valida el NIT pero BLOQUEA con
+    mensaje de Cartera (este sí se le informa, es operativo)."""
     cliente = Cliente(canal="telegram", chat_id="202", telefono="3105551002")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
@@ -204,67 +194,58 @@ def test_gate_tipo_credito_bloqueado(backend):
     assert cliente.estado_cliente == EstadoCliente.BLOQUEADO
     assert cliente.saldo_deuda > 0
 
-    # Primera llamada: pregunta tipo
-    r = gate_tipo(backend, cliente, "hola")
+    r = gate_identificacion(backend, cliente, "hola")
     assert r.bloquear
-    assert r.texto == MENSAJE_TIPO
+    assert r.texto == MENSAJE_PEDIR_ID
     assert cliente.etapa.value == "TIPO"
 
-    # Responde "Crédito" → pide NIT
-    r = gate_tipo(backend, cliente, "Crédito")
-    assert r.bloquear
-    assert r.texto == MENSAJE_PEDIR_NIT
-
-    # Envía NIT correcto → valida pero está BLOQUEADO
     r = gate_nit(backend, cliente, "901987654")
     assert r.bloquear
     assert "bloqueada por cartera" in r.texto.lower()
     assert "2,800,000" in r.texto.replace(".", ",")  # saldo de Lucía
     assert "Cartera" in r.texto
-    # Se queda en TIPO bloqueado, no avanza a ASESORIA
 
 
-def test_gate_tipo_contado(backend):
-    """Andrés Quintero: CONTADO → avanza directo a ASESORIA sin pedir NIT."""
+def test_gate_identificacion_contado(backend):
+    """Andrés Quintero: CONTADO — mismo flujo de una sola pregunta, mismo
+    mensaje genérico de salida (no revela el tipo)."""
     cliente = Cliente(canal="telegram", chat_id="203", telefono="3105551003")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
     assert cliente.tipo == TipoCliente.CONTADO
 
-    # Primera llamada: pregunta tipo
-    r = gate_tipo(backend, cliente, "hola")
+    r = gate_identificacion(backend, cliente, "hola")
     assert r.bloquear
-    assert r.texto == MENSAJE_TIPO
+    assert r.texto == MENSAJE_PEDIR_ID
     assert cliente.etapa.value == "TIPO"
 
-    # Responde "Contado" → avanza directo a ASESORIA
-    r = gate_tipo(backend, cliente, "Contado")
+    r = gate_nit(backend, cliente, "800111222")
     assert not r.bloquear
-    assert r.texto == MENSAJE_CONTADO
+    assert r.texto == MENSAJE_IDENTIFICACION_OK
     assert cliente.etapa.value == "ASESORIA"
 
 
-def test_gate_nit_invalido(backend):
-    """NIT incorrecto → pide de nuevo."""
+def test_gate_nit_invalido_con_identidad_conocida(backend):
+    """Cliente ya identificado por teléfono, escribe un número que no es el
+    suyo → se trata como typo y se reintenta (no arranca registro)."""
     cliente = Cliente(canal="telegram", chat_id="204", telefono="3105551001")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
-    gate_tipo(backend, cliente, "hola")  # entra a TIPO, pregunta crédito/contado
-    gate_tipo(backend, cliente, "Crédito")  # ahora sí pide NIT
+    gate_identificacion(backend, cliente, "hola")  # entra a TIPO, pide identificación
     assert cliente.esperando_nit is True
     r = gate_nit(backend, cliente, "111111111")
     assert r.bloquear
     assert r.texto == MENSAJE_NIT_INCORRECTO
     assert cliente.esperando_nit is True  # sigue esperando, no se limpia con NIT malo
+    assert cliente.etapa.value == "TIPO"  # no arrancó registro
 
 
 def test_gate_nit_escape_tras_max_intentos(backend):
-    """Tras 3 NITs malos no se queda en bucle: sale de contado y no bloquea."""
+    """Tras 3 números malos (identidad ya conocida) no se queda en bucle."""
     cliente = Cliente(canal="telegram", chat_id="207", telefono="3105551001")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
-    gate_tipo(backend, cliente, "hola")
-    gate_tipo(backend, cliente, "Crédito")
+    gate_identificacion(backend, cliente, "hola")
     assert cliente.esperando_nit is True
 
     r1 = gate_nit(backend, cliente, "111111111")
@@ -279,10 +260,11 @@ def test_gate_nit_escape_tras_max_intentos(backend):
     assert cliente.etapa.value == "ASESORIA"
 
 
-def test_gate_tipo_sin_consentimiento_no_ejecuta(backend):
-    """Sin consentimiento, gate_tipo no debe ejecutarse (lo bloquea gate_consentimiento)."""
+def test_gate_identificacion_sin_consentimiento_no_ejecuta(backend):
+    """Sin consentimiento, gate_identificacion no debe ejecutarse (lo bloquea
+    gate_consentimiento)."""
     cliente = Cliente(canal="telegram", chat_id="205", telefono="3105551001")
-    r = gate_consentimiento(backend, cliente, "Crédito")
+    r = gate_consentimiento(backend, cliente, "900123456")
     assert r.bloquear
     assert "1581" in r.texto or "Acepto" in r.texto
 
@@ -298,13 +280,13 @@ def test_gate_nit_adopta_ficha_por_nit_desde_numero_no_identificado(backend):
     identificar(backend, cliente)  # sin ficha por teléfono: sigue anónimo
     assert cliente.id_cliente == ""
 
-    gate_tipo(backend, cliente, "hola")       # entra a TIPO
-    gate_tipo(backend, cliente, "Crédito")    # pide NIT
+    gate_identificacion(backend, cliente, "hola")  # entra a TIPO, pide identificación
     assert cliente.esperando_nit is True
 
     # NIT de CLI-000001 (Carlos Mendoza, crédito activo, cupo 5.000.000)
     r = gate_nit(backend, cliente, "900123456")
     assert not r.bloquear
+    assert r.texto == MENSAJE_IDENTIFICACION_OK
     assert cliente.id_cliente == "CLI-000001"
     assert cliente.tipo.value == "credito"
     assert cliente.cupo_credito == 5_000_000
@@ -320,8 +302,7 @@ def test_gate_nit_no_adopta_ficha_si_ya_esta_identificado_por_telefono(backend):
     identificar(backend, cliente)
     assert cliente.id_cliente == "CLI-000001"
 
-    gate_tipo(backend, cliente, "hola")
-    gate_tipo(backend, cliente, "Crédito")
+    gate_identificacion(backend, cliente, "hola")
     # Intenta con el NIT de OTRO cliente sembrado (CLI-000002).
     r = gate_nit(backend, cliente, "901987654")
     assert r.bloquear
@@ -329,17 +310,81 @@ def test_gate_nit_no_adopta_ficha_si_ya_esta_identificado_por_telefono(backend):
     assert cliente.id_cliente == "CLI-000001"  # no cambió de identidad
 
 
-def test_gate_tipo_idempotente_ya_en_asesoria(backend):
-    """Si ya está en ASESORIA, gate_tipo no vuelve a preguntar."""
+def test_gate_identificacion_idempotente_ya_en_asesoria(backend):
+    """Si ya está en ASESORIA, gate_identificacion no vuelve a preguntar."""
     cliente = Cliente(canal="telegram", chat_id="206", telefono="3105551001")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
-    gate_tipo(backend, cliente, "hola")  # entra a TIPO
-    gate_tipo(backend, cliente, "Crédito")  # pide NIT
+    gate_identificacion(backend, cliente, "hola")  # entra a TIPO
     gate_nit(backend, cliente, "900123456")
     assert cliente.etapa.value == "ASESORIA"
 
-    # Segunda llamada a gate_tipo no debe bloquear
-    r = gate_tipo(backend, cliente, "lo que sea")
+    # Segunda llamada no debe bloquear
+    r = gate_identificacion(backend, cliente, "lo que sea")
+    assert not r.bloquear
+    assert r.texto == ""
+
+
+# --- Fase 2b: registro cuando la identificación no está en la base ---
+
+def test_gate_nit_no_encontrado_arranca_registro(backend):
+    """Número nuevo, identificación que no está en la base → arranca registro
+    en vez de reintentar (no es una contraseña de una cuenta existente)."""
+    cliente = Cliente(canal="telegram", chat_id="400", telefono="3001112222")
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)
+    gate_identificacion(backend, cliente, "hola")
+    assert cliente.esperando_nit is True
+
+    r = gate_nit(backend, cliente, "1234567890")
+    assert r.bloquear
+    assert r.texto == MENSAJE_REGISTRO_NOMBRE
+    assert cliente.etapa.value == "REGISTRO"
+    assert cliente.registro_paso == "nombre"
+    assert cliente.nit == "1234567890"
+
+
+def test_gate_registro_flujo_completo(backend):
+    """Las tres preguntas mínimas, en orden, terminan en ASESORIA de contado
+    y sin volver a pedir KYC (no hay ficha contra la cual verificar)."""
+    cliente = Cliente(canal="telegram", chat_id="401", telefono="3001113333")
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)
+    gate_identificacion(backend, cliente, "hola")
+    gate_nit(backend, cliente, "9998887770")  # no está en la base → registro
+    assert cliente.etapa.value == "REGISTRO"
+
+    r = gate_registro(backend, cliente, "Taller El Motor SAS")
+    assert r.bloquear
+    assert r.texto == MENSAJE_REGISTRO_CIUDAD
+    assert cliente.nombre == "Taller El Motor SAS"
+    assert cliente.registro_paso == "ciudad"
+
+    r = gate_registro(backend, cliente, "Medellín")
+    assert r.bloquear
+    assert r.texto == MENSAJE_REGISTRO_CORREO
+    assert cliente.ciudad == "Medellín"
+    assert cliente.registro_paso == "correo"
+
+    r = gate_registro(backend, cliente, "taller@ejemplo.com")
+    assert not r.bloquear
+    assert r.texto == MENSAJE_REGISTRO_LISTO
+    assert cliente.correo == "taller@ejemplo.com"
+    assert cliente.registro_paso == ""
+    assert cliente.etapa.value == "ASESORIA"
+    assert cliente.tipo == TipoCliente.CONTADO  # nunca se autoconcede crédito
+    assert cliente.id_cliente != ""
+    assert cliente.kyc_verificado is True
+
+
+def test_gate_registro_no_ejecuta_fuera_de_etapa_registro(backend):
+    cliente = Cliente(canal="telegram", chat_id="402", telefono="3105551001")
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)
+    gate_identificacion(backend, cliente, "hola")
+    gate_nit(backend, cliente, "900123456")  # ficha encontrada, no entra a registro
+    assert cliente.etapa.value == "ASESORIA"
+
+    r = gate_registro(backend, cliente, "lo que sea")
     assert not r.bloquear
     assert r.texto == ""

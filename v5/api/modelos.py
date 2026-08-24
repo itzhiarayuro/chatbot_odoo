@@ -103,6 +103,7 @@ class EtapaFlujo(str, Enum):
     CONSENTIMIENTO = "CONSENTIMIENTO"
     IDENTIFICACION = "IDENTIFICACION"
     TIPO = "TIPO"
+    REGISTRO = "REGISTRO"
     KYC = "KYC"
     ASESORIA = "ASESORIA"
 
@@ -180,9 +181,9 @@ class Cliente(BaseModel):
     # --- v5: Habeas Data + ficha ---------------------------------------------
     id_cliente: str = ""
     nit: str = ""
-    # None es una bandera transitoria de gate_tipo: "todavía no respondió
-    # crédito/contado" (etapa=TIPO, esperando la primera respuesta del turno).
-    # No es lo mismo que CONTADO — colapsarlo saltaría la pregunta.
+    # None es una bandera transitoria: "todavía no se resolvió el tipo desde
+    # la ficha" (mientras se valida el número de identificación). No es lo
+    # mismo que CONTADO — colapsarlo saltaría la validación.
     tipo: TipoCliente | None = TipoCliente.CONTADO
     estado_cliente: EstadoCliente = EstadoCliente.ACTIVO
     saldo_deuda: float = 0.0
@@ -200,6 +201,9 @@ class Cliente(BaseModel):
     # eso en vez de validar el NIT.
     esperando_nit: bool = False
     nit_intentos: int = 0
+    # Cuando el número de identificación no está en la base: preguntas
+    # mínimas para crear el perfil ("nombre" -> "ciudad" -> "correo" -> "").
+    registro_paso: str = ""
     # --- v5 Fase 3: KYC (preguntas de seguridad) -----------------------------
     kyc_verificado: bool = False
     kyc_campo_pendiente: str = ""

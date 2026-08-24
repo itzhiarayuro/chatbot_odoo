@@ -26,7 +26,14 @@ from .backends import construir_backend, obtener_backend
 from .canales.notificador import Notificador
 from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica, tick_reservas
 from .config import Config
-from .flujo import gate_consentimiento, gate_kyc, gate_nit, gate_tipo, identificar
+from .flujo import (
+    gate_consentimiento,
+    gate_identificacion,
+    gate_kyc,
+    gate_nit,
+    gate_registro,
+    identificar,
+)
 from .herramientas import todas as todas_las_herramientas
 from .herramientas.perfil import obtener_perfil, tocar_perfil
 from .herramientas.registro import Contexto
@@ -270,13 +277,19 @@ async def chat(
 
     cliente = identificar(backend, cliente)
 
-    # Fase 2: Tipo de cliente (crédito/contado) + validación NIT
-    salida = _bloqueado(gate_tipo(backend, cliente, body.texto or "", _config))
+    # Fase 2: pedir identificación (cédula/NIT) — el tipo crédito/contado se
+    # resuelve internamente contra la ficha, nunca se pregunta ni se anuncia.
+    salida = _bloqueado(gate_identificacion(backend, cliente, body.texto or "", _config))
     if salida:
         return salida
 
-    # Validación NIT (solo si está en etapa TIPO esperando NIT)
+    # Validación del número de identificación (solo si está esperándolo)
     salida = _bloqueado(gate_nit(backend, cliente, body.texto or "", _config))
+    if salida:
+        return salida
+
+    # Fase 2b: si el número no estaba en la base, crear el perfil.
+    salida = _bloqueado(gate_registro(backend, cliente, body.texto or ""))
     if salida:
         return salida
 

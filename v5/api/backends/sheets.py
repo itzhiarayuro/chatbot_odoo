@@ -66,6 +66,7 @@ CABECERAS: dict[str, list[str]] = {
         "id_cliente", "nit", "tipo", "estado_cliente", "saldo_deuda",
         "correo", "ciudad", "placa", "ref_ultimo_pedido", "cupo_credito",
         "consentimiento_aceptado", "etapa", "esperando_nit", "nit_intentos",
+        "registro_paso",
         "kyc_verificado", "kyc_campo_pendiente", "kyc_intentos", "perfil_cargado",
     ],
     "Carritos": [
@@ -423,6 +424,7 @@ class BackendSheets(Backend):
                     etapa=etapa,
                     esperando_nit=_booleano(r.get("esperando_nit")),
                     nit_intentos=int(_num(r.get("nit_intentos"))),
+                    registro_paso=str(r.get("registro_paso", "")).strip(),
                     kyc_verificado=_booleano(r.get("kyc_verificado")),
                     kyc_campo_pendiente=str(r.get("kyc_campo_pendiente", "")).strip(),
                     kyc_intentos=int(_num(r.get("kyc_intentos"))),
@@ -455,6 +457,7 @@ class BackendSheets(Backend):
             "etapa": cliente.etapa.value,
             "esperando_nit": "true" if cliente.esperando_nit else "false",
             "nit_intentos": cliente.nit_intentos,
+            "registro_paso": cliente.registro_paso,
             "kyc_verificado": "true" if cliente.kyc_verificado else "false",
             "kyc_campo_pendiente": cliente.kyc_campo_pendiente,
             "kyc_intentos": cliente.kyc_intentos,

@@ -51,38 +51,27 @@ MENSAJE_YA_RECHAZADO = (
     "datos. Si quiere continuar, escriba *Acepto* y retomamos."
 )
 
-# --- Fase 2: Tipo de cliente (crédito / contado) ------------------------------
+# --- Fase 2: identificación (cédula/NIT) + tipo de cliente resuelto interno --
+#
+# El bot NUNCA pregunta "¿maneja crédito o contado?" ni le informa al cliente
+# cuál es su tipo: eso lo sabe el negocio (ficha en Clientes_Seguridad), no
+# algo que el cliente declare. Se pide un solo dato — la identificación — y
+# con eso se busca la ficha puertas adentro. El resultado (crédito/contado,
+# cupo, bloqueo) se USA para enrutar el flujo pero no se anuncia, salvo el
+# bloqueo por cartera (eso sí hay que decírselo para que sepa qué hacer).
 
-TOKEN_BOTONES_TIPO = "[BOTONES:Crédito|Contado]"
-
-MENSAJE_TIPO = (
-    "Perfecto. Para continuar, ¿cómo maneja sus compras con nosotros?\n\n"
-    "*Crédito* → facturamos a 30/60 días (requiere NIT y cupo aprobado)\n"
-    "*Contado* → paga al confirmar el pedido\n\n"
-    "Responda *Crédito* o *Contado*.\n"
-    f"{TOKEN_BOTONES_TIPO}"
+MENSAJE_PEDIR_ID = (
+    "Perfecto. Para continuar, indíqueme su número de identificación "
+    "(cédula o NIT, **sin dígito de verificación**), ejemplo: 900123456.\n\n"
+    "Con eso reviso su cuenta."
 )
 
-MENSAJE_PEDIR_NIT = (
-    "Entendido, maneja *crédito*.\n\n"
-    "Necesito su **NIT completo SIN dígito de verificación** "
-    "(ejemplo: 900123456).\n\n"
-    "Escríbalo y valido su cupo."
-)
+# Alias retrocompatible: el NIT es un caso particular de "identificación".
+MENSAJE_PEDIR_NIT = MENSAJE_PEDIR_ID
 
 MENSAJE_NIT_INCORRECTO = (
-    "Ese NIT no coincide con nuestra base. Por favor verifique y "
-    "envíe el NIT **sin dígito de verificación** (solo números)."
-)
-
-# Tras varios intentos fallidos no se deja al cliente atrapado repitiendo el
-# NIT para siempre: se ofrece salida por Cartera y se continúa de contado.
-MENSAJE_NIT_SIN_CUPO = (
-    "No logré validar un cupo de crédito con ese NIT. Si cree que debería "
-    "tenerlo, comuníquese con Cartera al {cartera_telefono} para que lo "
-    "habiliten.\n\n"
-    "Mientras tanto seguimos de *contado* para que no se detenga su pedido. "
-    "¿En qué le ayudo hoy?"
+    "Ese número no coincide con nuestra base. Por favor verifique y "
+    "envíelo **sin dígito de verificación** (solo números)."
 )
 
 _MAX_INTENTOS_NIT = 3
@@ -101,14 +90,27 @@ MENSAJE_CUPO_INSUFICIENTE = (
     "para ampliar el cupo, o hagamos el pedido por un valor menor."
 )
 
-MENSAJE_CREDITO_ACTIVO = (
-    "NIT validado. Tiene cupo de crédito disponible: "
-    "{cupo_credito:,.0f}.\n\n"
+# Un solo mensaje para ficha encontrada, sea crédito o contado: el tipo no se
+# revela al cliente, solo se usa internamente para enrutar el resto del flujo.
+MENSAJE_IDENTIFICACION_OK = (
+    "Identificación validada.\n\n"
     "¿En qué le ayudo hoy?"
 )
 
-MENSAJE_CONTADO = (
-    "Entendido, maneja *contado*.\n\n"
+# --- Fase 2b: registro — la identificación no está en la base ----------------
+
+MENSAJE_REGISTRO_NOMBRE = (
+    "No encontré ese número de identificación en nuestra base. Vamos a "
+    "crear su perfil, son solo un par de preguntas.\n\n"
+    "¿Cuál es su nombre completo o la razón social?"
+)
+
+MENSAJE_REGISTRO_CIUDAD = "¿En qué ciudad recibe los pedidos?"
+
+MENSAJE_REGISTRO_CORREO = "¿Cuál es su correo electrónico?"
+
+MENSAJE_REGISTRO_LISTO = (
+    "Listo, quedó registrado.\n\n"
     "¿En qué le ayudo hoy?"
 )
 
@@ -256,18 +258,6 @@ def _normalizar_nit(texto: str) -> str:
     return re.sub(r"\D", "", texto or "")
 
 
-def interpretar_tipo(texto: str) -> str | None:
-    """Devuelve 'credito', 'contado' o None si no se entiende."""
-    n = _normalizar(texto)
-    if not n:
-        return None
-    if n in ("credito", "crédito", "cred", "fiado", "cuenta"):
-        return "credito"
-    if n in ("contado", "efectivo", "pago", "ahora", "ya"):
-        return "contado"
-    return None
-
-
 def validar_nit(backend: Backend, nit: str, cliente: Cliente) -> bool:
     """Valida que el NIT coincida con la ficha del cliente."""
     if not cliente.id_cliente:
@@ -277,64 +267,38 @@ def validar_nit(backend: Backend, nit: str, cliente: Cliente) -> bool:
     return nit_limpio == ficha_nit and bool(nit_limpio)
 
 
-def gate_tipo(
+def gate_identificacion(
     backend: Backend, cliente: Cliente, texto_usuario: str, config: Config | None = None
 ) -> ResultadoGate:
-    """Segundo filtro: define tipo de cliente. Si elige crédito, pasa la mano
-    a `gate_nit` (bandera `esperando_nit`) en vez de validar acá — las dos
-    preguntas comparten `etapa=TIPO`, la bandera es lo único que distingue
-    "esperando crédito/contado" de "esperando el NIT"."""
-    if cliente.etapa in (EtapaFlujo.ASESORIA, EtapaFlujo.KYC):
+    """Segundo filtro: pide el número de identificación (cédula/NIT). No se
+    pregunta crédito/contado — eso lo resuelve la ficha internamente, una vez
+    se valida el NIT en `gate_nit` (bandera `esperando_nit`)."""
+    if cliente.etapa in (EtapaFlujo.ASESORIA, EtapaFlujo.KYC, EtapaFlujo.REGISTRO):
         return ResultadoGate(bloquear=False, cliente=cliente)
 
     if cliente.esperando_nit:
-        # Le toca el turno a gate_nit, no se vuelve a preguntar tipo.
+        # Le toca el turno a gate_nit, no se vuelve a pedir la identificación.
         return ResultadoGate(bloquear=False, cliente=cliente)
 
-    # Primera vez en etapa TIPO (viene de IDENTIFICACION): preguntar tipo
+    # Primera vez en etapa TIPO (viene de IDENTIFICACION): pedir el número de
+    # identificación y pasar el turno a gate_nit de una vez — no hay pregunta
+    # intermedia de crédito/contado.
     if cliente.etapa != EtapaFlujo.TIPO:
         cliente.etapa = EtapaFlujo.TIPO
-        cliente.tipo = None  # limpiar tipo de ficha; esperamos respuesta del usuario
-        return ResultadoGate(bloquear=True, texto=MENSAJE_TIPO, cliente=cliente)
+        cliente.tipo = None  # limpiar tipo de ficha; se resuelve al validar el NIT
+        cliente.esperando_nit = True
+        return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_ID, cliente=cliente)
 
-    # Ya está en TIPO: si cliente.tipo es None, esperamos respuesta del usuario
-    if cliente.tipo is None:
-        tipo = interpretar_tipo(texto_usuario)
-        if tipo is None:
-            return ResultadoGate(bloquear=True, texto=MENSAJE_TIPO, cliente=cliente)
-
-        if tipo == "credito":
-            cliente.esperando_nit = True
-            return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_NIT, cliente=cliente)
-        else:
-            # Contado: avanza directo
-            cliente.etapa = EtapaFlujo.ASESORIA
-            return ResultadoGate(bloquear=False, texto=MENSAJE_CONTADO, cliente=cliente)
-
-    # Si cliente.tipo NO es None (vino de la ficha y no se preguntó), procesar directo
-    # (caso edge: cliente identificado pero gate_tipo llamado sin pasar por la pregunta)
-    if cliente.tipo.value == "credito":
-        if cliente.estado_cliente.value == "bloqueado":
-            texto = MENSAJE_BLOQUEADO_CARTERA.format(
-                saldo_deuda=cliente.saldo_deuda,
-                cartera_telefono=(config.cartera_telefono if config else "555 55 55"),
-            )
-            return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
-        # Crédito activo
-        texto = MENSAJE_CREDITO_ACTIVO.format(cupo_credito=cliente.cupo_credito)
-        cliente.etapa = EtapaFlujo.ASESORIA
-        return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
-    else:
-        # Contado
-        cliente.etapa = EtapaFlujo.ASESORIA
-        return ResultadoGate(bloquear=False, texto=MENSAJE_CONTADO, cliente=cliente)
+    # Caso edge: cliente ya identificado por teléfono con tipo conocido y
+    # gate_identificacion llamado sin pasar por la pregunta (p.ej. recarga de
+    # ficha). No se le anuncia el tipo, solo se enruta.
+    return _resultado_ficha_adoptada(cliente, config)
 
 
 def _resultado_ficha_adoptada(cliente: Cliente, config: Config | None) -> ResultadoGate:
-    """Ya se cargó una ficha (por NIT o por teléfono). Enruta según su estado:
-    bloqueado por cartera, crédito activo con cupo, o contado."""
-    from .modelos import TipoCliente
-
+    """Ya se cargó una ficha (por NIT o por teléfono). Enruta según su estado
+    — bloqueado por cartera o no — sin anunciar el tipo (crédito/contado) al
+    cliente: eso es información interna, solo determina el flujo."""
     cliente.esperando_nit = False
     cliente.nit_intentos = 0
     cliente.etapa = EtapaFlujo.ASESORIA
@@ -346,17 +310,13 @@ def _resultado_ficha_adoptada(cliente: Cliente, config: Config | None) -> Result
         # El bloqueo sí frena la venta hasta regularizar; se mantiene la etapa
         # avanzada pero se bloquea el turno con el aviso.
         return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
-    if cliente.tipo == TipoCliente.CREDITO:
-        texto = MENSAJE_CREDITO_ACTIVO.format(cupo_credito=cliente.cupo_credito)
-        return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
-    # El NIT correspondía a un cliente de contado.
-    return ResultadoGate(bloquear=False, texto=MENSAJE_CONTADO, cliente=cliente)
+    return ResultadoGate(bloquear=False, texto=MENSAJE_IDENTIFICACION_OK, cliente=cliente)
 
 
 def gate_nit(
     backend: Backend, cliente: Cliente, texto_usuario: str, config: Config | None = None
 ) -> ResultadoGate:
-    """Tercer filtro (solo para crédito): valida el NIT enviado.
+    """Tercer filtro: valida el número de identificación enviado.
 
     Dos caminos para reconocer el NIT:
       1. Coincide con la ficha ya cargada por teléfono (producción/WhatsApp: el
@@ -367,13 +327,21 @@ def gate_nit(
          según el NIT que se escriba. La verificación de identidad la hace luego
          el gate de KYC (pregunta de seguridad), así que adoptar por NIT no salta
          ningún control.
+
+    Si no hay ficha con ese número Y el cliente todavía no está identificado
+    por teléfono, se asume que es un cliente nuevo y se pasa a `gate_registro`
+    (crear su perfil) en vez de reintentar — no es una contraseña que se
+    pueda haber tecleado mal contra una cuenta existente, es simplemente un
+    número que no está en la base todavía. Si el cliente SÍ está identificado
+    por teléfono pero el número no coincide con su propia ficha, ahí sí se
+    reintenta (puede ser un typo de su propio NIT).
     """
     if not cliente.esperando_nit:
         return ResultadoGate(bloquear=False, cliente=cliente)
 
     nit = _normalizar_nit(texto_usuario)
     if not nit:
-        return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_NIT, cliente=cliente)
+        return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_ID, cliente=cliente)
 
     ficha = None
     if validar_nit(backend, nit, cliente):
@@ -385,22 +353,73 @@ def gate_nit(
         aplicar_ficha(cliente, ficha)
         return _resultado_ficha_adoptada(cliente, config)
 
+    if not cliente.id_cliente:
+        # No es un reintento de una cuenta conocida: es un número nuevo.
+        # Arranca el registro en vez de pedirlo de nuevo.
+        cliente.esperando_nit = False
+        cliente.nit_intentos = 0
+        cliente.nit = nit
+        cliente.etapa = EtapaFlujo.REGISTRO
+        cliente.registro_paso = "nombre"
+        return ResultadoGate(bloquear=True, texto=MENSAJE_REGISTRO_NOMBRE, cliente=cliente)
+
     cliente.nit_intentos += 1
     if cliente.nit_intentos >= _MAX_INTENTOS_NIT:
-        # Escape del bucle: se abandona el crédito y se sigue de contado
-        # para no dejar al cliente repitiendo el NIT indefinidamente.
+        # Escape del bucle: se abandona la validación y se sigue de contado
+        # para no dejar al cliente repitiendo el número indefinidamente.
         from .modelos import TipoCliente
 
         cliente.esperando_nit = False
         cliente.nit_intentos = 0
         cliente.tipo = TipoCliente.CONTADO
         cliente.etapa = EtapaFlujo.ASESORIA
-        texto = MENSAJE_NIT_SIN_CUPO.format(
-            cartera_telefono=(config.cartera_telefono if config else "555 55 55"),
-        )
-        return ResultadoGate(bloquear=False, texto=texto, cliente=cliente)
+        return ResultadoGate(bloquear=False, texto=MENSAJE_IDENTIFICACION_OK, cliente=cliente)
     # esperando_nit sigue True: el siguiente turno vuelve a intentar el NIT.
     return ResultadoGate(bloquear=True, texto=MENSAJE_NIT_INCORRECTO, cliente=cliente)
+
+
+def gate_registro(backend: Backend, cliente: Cliente, texto_usuario: str) -> ResultadoGate:
+    """Cuarto filtro: crea el perfil de un cliente cuyo número de
+    identificación no estaba en la base. Nunca puede quedar con crédito (eso
+    lo aprueba Cartera aparte) — se registra de contado."""
+    if cliente.etapa != EtapaFlujo.REGISTRO:
+        return ResultadoGate(bloquear=False, cliente=cliente)
+
+    from .modelos import EstadoCliente, TipoCliente
+
+    texto = (texto_usuario or "").strip()
+
+    if cliente.registro_paso == "nombre":
+        if not texto:
+            return ResultadoGate(bloquear=True, texto=MENSAJE_REGISTRO_NOMBRE, cliente=cliente)
+        cliente.nombre = texto
+        cliente.registro_paso = "ciudad"
+        return ResultadoGate(bloquear=True, texto=MENSAJE_REGISTRO_CIUDAD, cliente=cliente)
+
+    if cliente.registro_paso == "ciudad":
+        if not texto:
+            return ResultadoGate(bloquear=True, texto=MENSAJE_REGISTRO_CIUDAD, cliente=cliente)
+        cliente.ciudad = texto
+        cliente.registro_paso = "correo"
+        return ResultadoGate(bloquear=True, texto=MENSAJE_REGISTRO_CORREO, cliente=cliente)
+
+    if cliente.registro_paso == "correo":
+        if not texto:
+            return ResultadoGate(bloquear=True, texto=MENSAJE_REGISTRO_CORREO, cliente=cliente)
+        cliente.correo = texto
+        cliente.id_cliente = f"AUTO-{cliente.nit or cliente.telefono}"
+        cliente.tipo = TipoCliente.CONTADO
+        cliente.estado_cliente = EstadoCliente.ACTIVO
+        # Los datos los acaba de dar el mismo cliente: no hay ficha previa
+        # contra la cual verificarlos, así que no hay nada que preguntar.
+        cliente.kyc_verificado = True
+        cliente.registro_paso = ""
+        cliente.etapa = EtapaFlujo.ASESORIA
+        return ResultadoGate(bloquear=False, texto=MENSAJE_REGISTRO_LISTO, cliente=cliente)
+
+    # Estado inconsistente (no debería pasar): reinicia el registro.
+    cliente.registro_paso = "nombre"
+    return ResultadoGate(bloquear=True, texto=MENSAJE_REGISTRO_NOMBRE, cliente=cliente)
 
 
 # --- Fase 3: preguntas de seguridad (KYC) ------------------------------------
@@ -483,7 +502,7 @@ def identificar(backend: Backend, cliente: Cliente) -> Cliente:
 
     Solo REAPLICA la ficha completa (tipo, estado, cupo…) mientras el cliente
     todavía no pasó de IDENTIFICACION. Una vez que ya está en TIPO/KYC/
-    ASESORIA, `gate_tipo` puede haber puesto `cliente.tipo = None` a propósito
+    ASESORIA, `gate_identificacion` puede haber puesto `cliente.tipo = None` a propósito
     como bandera de "esperando que el cliente responda" (para exigir el NIT
     incluso si la ficha ya dice crédito) — reaplicar la ficha cada turno
     borraría esa bandera y se saltaría la validación de NIT por completo.

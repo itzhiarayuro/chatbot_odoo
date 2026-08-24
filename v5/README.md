@@ -171,16 +171,20 @@ tocar nada cuando pasen a WhatsApp.
 
 **Para la demo por Telegram desde tu único número:** agregué un mecanismo de
 autoregistro por NIT (`gate_nit` en `api/flujo.py`, cubierto por
-`test_gate_nit_adopta_ficha_por_nit_desde_numero_no_identificado`). Si tu
-número **no** tiene ficha todavía y eliges *Crédito*, el NIT que escribas se
-busca en toda la base — si coincide con alguna fila de `Clientes_Seguridad`,
-"te conviertes" en ese cliente para el resto de la conversación (nombre,
-cupo, cartera, condiciones, todo). Así, **desde tu mismo Telegram**, puedes
+`test_gate_nit_adopta_ficha_por_nit_desde_numero_no_identificado`). El bot
+**nunca pregunta "crédito o contado"** ni te dice cuál eres — solo pide tu
+número de identificación (cédula/NIT). Si tu número **no** tiene ficha
+todavía, el número que escribas se busca en toda la base — si coincide con
+alguna fila de `Clientes_Seguridad`, "te conviertes" en ese cliente para el
+resto de la conversación (nombre, cupo, cartera, condiciones, todo — crédito
+o contado se resuelve internamente). Así, **desde tu mismo Telegram**, puedes
 vivir 20 casos distintos escribiendo un NIT distinto cada vez. Esto solo
 aplica mientras tu número no esté ya identificado — si tu número ya tiene
-ficha propia, el NIT solo valida contra esa ficha (no se puede "robar" otra
-identidad ya identificada, así el mecanismo no cruza a producción por
-WhatsApp con riesgo alguno).
+ficha propia, el número solo valida contra esa ficha (no se puede "robar"
+otra identidad ya identificada, así el mecanismo no cruza a producción por
+WhatsApp con riesgo alguno). Si el número que escribes no está en ninguna
+ficha, el bot arranca un registro corto (nombre, ciudad, correo) y te crea
+como cliente de contado — el crédito solo lo concede Cartera a mano.
 
 ### 4. Veinte clientes de prueba con casos variados — para pegar en `Clientes_Seguridad`
 

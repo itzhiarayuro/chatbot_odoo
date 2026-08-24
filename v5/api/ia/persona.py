@@ -218,8 +218,14 @@ def construir_sistema(config: Config, cliente: Cliente, carrito: Carrito,
         )
     if cliente.etapa == EtapaFlujo.TIPO:
         partes.append(
-            "Ahora mismo el sistema está preguntando tipo de cliente (crédito/contado) "
-            "o validando NIT. No hables de productos ni ofrezcas nada."
+            "Ahora mismo el sistema está pidiendo/validando el número de "
+            "identificación (cédula/NIT). No hables de productos ni ofrezcas "
+            "nada, y nunca reveles si el cliente maneja crédito o contado."
+        )
+    if cliente.etapa == EtapaFlujo.REGISTRO:
+        partes.append(
+            "Ahora mismo el sistema está creando el perfil del cliente "
+            "(nombre/ciudad/correo). No hables de productos ni ofrezcas nada."
         )
 
     if not carrito.vacio:
