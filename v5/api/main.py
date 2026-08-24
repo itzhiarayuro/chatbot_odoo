@@ -305,6 +305,33 @@ async def admin_inventario(x_api_key: str | None = Header(default=None),
     }
 
 
+@app.get("/admin/pedidos", tags=["sistema"])
+async def admin_pedidos(telefono: str = "",
+                        x_api_key: str | None = Header(default=None),
+                        api_key: str | None = None):
+    """Diagnóstico de solo lectura: pedidos y su estado de 2FA (código,
+    verificado, intentos), tal como los ve verificar_codigo_2fa. Filtra por
+    teléfono si se pasa. No modifica nada."""
+    _verificar_token(x_api_key or api_key)
+    backend = obtener_backend()
+    pedidos = await asyncio.to_thread(backend.listar_pedidos, telefono or None)
+    pedidos = sorted(pedidos, key=lambda p: p.creado_en, reverse=True)
+    return {
+        "ok": True,
+        "total": len(pedidos),
+        "pedidos": [
+            {
+                "pedido_id": p.pedido_id, "telefono": p.telefono,
+                "estado": p.estado.value, "total": p.total,
+                "creado_en": p.creado_en.isoformat() if p.creado_en else None,
+                "dosfa_codigo": p.dosfa_codigo, "dosfa_verificado": p.dosfa_verificado,
+                "dosfa_intentos": p.dosfa_intentos, "despachado": p.despachado,
+            }
+            for p in pedidos
+        ],
+    }
+
+
 # ---------------------------------------------------------------------------
 # /chat
 # ---------------------------------------------------------------------------
