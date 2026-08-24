@@ -247,6 +247,54 @@ async def reiniciar_conversaciones(x_api_key: str | None = Header(default=None),
     return {"ok": True, "filas_borradas": borrados}
 
 
+@app.get("/admin/fichas", tags=["sistema"])
+async def admin_fichas(x_api_key: str | None = Header(default=None),
+                       api_key: str | None = None):
+    """Diagnóstico de solo lectura: qué hay REALMENTE cargado en
+    Clientes_Seguridad, tal como lo lee el bot (mismo parseo que usa para
+    validar NIT/celular). No modifica nada."""
+    _verificar_token(x_api_key or api_key)
+    backend = obtener_backend()
+    fichas = await asyncio.to_thread(backend.listar_fichas)
+    return {
+        "ok": True,
+        "total": len(fichas),
+        "fichas": [
+            {
+                "id_cliente": f.id_cliente, "nombre": f.nombre,
+                "celular": f.celular, "nit": f.nit,
+                "tipo": f.tipo.value, "estado": f.estado.value,
+            }
+            for f in fichas
+        ],
+    }
+
+
+@app.get("/admin/inventario", tags=["sistema"])
+async def admin_inventario(x_api_key: str | None = Header(default=None),
+                           api_key: str | None = None):
+    """Diagnóstico de solo lectura: cuántos productos hay REALMENTE en el
+    catálogo (el mismo que usa consultar_stock) y una muestra. Para
+    confirmar si el sync de Odoo ya está llenando el inventario o si sigue
+    vacío. No modifica nada."""
+    _verificar_token(x_api_key or api_key)
+    backend = obtener_backend()
+    productos = await asyncio.to_thread(backend.listar_productos)
+    return {
+        "ok": True,
+        "total": len(productos),
+        "muestra": [
+            {
+                "default_code": p.default_code, "name": p.name,
+                "marca": p.marca, "modelo": p.modelo, "categoria": p.categoria,
+                "anio_desde": p.anio_desde, "anio_hasta": p.anio_hasta,
+                "stock_real": p.stock_real,
+            }
+            for p in productos[:10]
+        ],
+    }
+
+
 # ---------------------------------------------------------------------------
 # /chat
 # ---------------------------------------------------------------------------

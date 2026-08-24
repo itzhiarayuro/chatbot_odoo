@@ -230,3 +230,55 @@ def test_reiniciar_conversaciones_no_para_si_una_pestana_falla():
     borrados = b.reiniciar_conversaciones()
     assert borrados["Carritos"] == -1
     assert borrados["Clientes"] == 1  # el resto sí se procesó
+
+
+# --- escritura por lotes (catálogos grandes, p.ej. 50k productos de Odoo) ---
+
+def test_lotes_de_escritura_menos_de_un_lote():
+    filas = [["a"], ["b"], ["c"]]
+    lotes = BackendSheets._lotes_de_escritura(["col"], filas, tam_lote=5000)
+    assert lotes == [("A1", [["col"], ["a"], ["b"], ["c"]])]
+
+
+def test_lotes_de_escritura_sin_filas():
+    lotes = BackendSheets._lotes_de_escritura(["col"], [], tam_lote=5000)
+    assert lotes == [("A1", [["col"]])]
+
+
+def test_lotes_de_escritura_exactamente_un_lote():
+    filas = [[str(i)] for i in range(5000)]
+    lotes = BackendSheets._lotes_de_escritura(["col"], filas, tam_lote=5000)
+    assert len(lotes) == 1
+    assert lotes[0][0] == "A1"
+    assert len(lotes[0][1]) == 5001  # encabezado + 5000 filas
+
+
+def test_lotes_de_escritura_varios_lotes_cubren_todo_sin_solaparse():
+    # 12,345 filas simulando un catálogo grande — verifica que la
+    # reconstrucción (ignorando el encabezado) da exactamente las filas
+    # originales, en orden, sin huecos ni duplicados, y que los rangos A1
+    # de cada lote no se pisan.
+    n = 12_345
+    filas = [[f"fila-{i}"] for i in range(n)]
+    lotes = BackendSheets._lotes_de_escritura(["col"], filas, tam_lote=5000)
+
+    assert len(lotes) == 3  # 5000 + 5000 + 2345
+    assert [r for r, _ in lotes] == ["A1", "A5002", "A10002"]
+
+    reconstruido = []
+    for rango, valores in lotes:
+        cuerpo = valores[1:] if rango == "A1" else valores
+        reconstruido.extend(cuerpo)
+    assert reconstruido == filas
+
+
+def test_lotes_de_escritura_producto_real_no_excede_tam_lote():
+    """Cada lote (sin contar el encabezado del primero) tiene como máximo
+    tam_lote filas — así el payload de cada request de Sheets queda acotado
+    sin importar qué tan grande sea el catálogo."""
+    filas = [[str(i)] for i in range(50_000)]
+    lotes = BackendSheets._lotes_de_escritura(["col"], filas, tam_lote=5000)
+    for rango, valores in lotes:
+        cuerpo = valores[1:] if rango == "A1" else valores
+        assert len(cuerpo) <= 5000
+    assert sum(len(v[1:] if r == "A1" else v) for r, v in lotes) == 50_000

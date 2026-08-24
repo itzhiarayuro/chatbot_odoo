@@ -289,33 +289,55 @@ class BackendSheets(Backend):
         self._cache[clave] = (ahora_s, registros)
         return registros
 
+    # Filas de datos por request de escritura. Un catálogo de 50k productos en
+    # una sola llamada `values.update` arriesga el límite de tamaño de payload
+    # de la API de Sheets (y timeouts) — se parte en lotes sin importar si
+    # quien llama (Odoo) manda todo de una vez o por partes: el full-rewrite
+    # de `reemplazar_productos` reescribe la pestaña completa en cada flush.
+    _FILAS_POR_LOTE = 5000
+
+    @staticmethod
+    def _lotes_de_escritura(cabecera: list[str], filas: list[list[str]],
+                            tam_lote: int) -> list[tuple[str, list[list[str]]]]:
+        """Función pura: parte (encabezado + filas) en (rango_A1, valores) que
+        no exceden `tam_lote` filas de datos cada uno. El primer lote incluye
+        el encabezado en la fila 1; los siguientes continúan justo debajo."""
+        lotes = [("A1", [cabecera] + filas[:tam_lote])]
+        fila_inicio = 2 + tam_lote
+        for i in range(tam_lote, len(filas), tam_lote):
+            trozo = filas[i:i + tam_lote]
+            lotes.append((f"A{fila_inicio}", trozo))
+            fila_inicio += len(trozo)
+        return lotes
+
     def _escribir_todo(self, pestana: str, registros: list[dict],
                        documento_id: str | None = None) -> None:
-        """Reescribe la pestaña completa. Escribe PRIMERO y limpia el excedente
-        DESPUÉS: si la segunda llamada falla (p. ej. cuota 429), la hoja queda
-        con filas de más (recuperable en el próximo flush) en vez de vacía. El
-        orden inverso —limpiar y luego escribir— dejaba la hoja completamente
-        vacía cuando el `update` fallaba, y así se perdió el catálogo una vez."""
+        """Reescribe la pestaña completa, por lotes. Escribe PRIMERO y limpia
+        el excedente DESPUÉS: si una llamada falla a mitad de camino (p. ej.
+        cuota 429), la hoja queda con filas de más o desactualizadas
+        (recuperable en el próximo flush) en vez de vacía. El orden inverso
+        —limpiar y luego escribir— dejaba la hoja completamente vacía cuando
+        el `update` fallaba, y así se perdió el catálogo una vez."""
         doc = documento_id or self.documento_id
         cabecera = CABECERAS[pestana]
-        valores = [cabecera]
-        for r in registros:
-            valores.append([str(r.get(col, "")) for col in cabecera])
+        filas = [[str(r.get(col, "")) for col in cabecera] for r in registros]
+        lotes = self._lotes_de_escritura(cabecera, filas, self._FILAS_POR_LOTE)
+        total_filas = 1 + len(filas)  # + encabezado
 
         with self._candado:
             api = self._api().spreadsheets().values()
-            # 1. Sobrescribir desde A1 con los datos nuevos (in situ, no borra).
-            api.update(
-                spreadsheetId=doc,
-                range=f"{pestana}!A1",
-                valueInputOption="RAW",
-                body={"values": valores},
-            ).execute(num_retries=3)
-            # 2. Borrar solo las filas que sobran debajo (cuando el catálogo
-            #    nuevo es más corto que el anterior).
+            for rango, valores in lotes:
+                api.update(
+                    spreadsheetId=doc,
+                    range=f"{pestana}!{rango}",
+                    valueInputOption="RAW",
+                    body={"values": valores},
+                ).execute(num_retries=3)
+            # Borrar solo las filas que sobran debajo (cuando el catálogo
+            # nuevo es más corto que el anterior).
             api.clear(
                 spreadsheetId=doc,
-                range=f"{pestana}!A{len(valores) + 1}:Z",
+                range=f"{pestana}!A{total_filas + 1}:Z",
             ).execute(num_retries=3)
         self._cache.pop((doc, pestana), None)
 
