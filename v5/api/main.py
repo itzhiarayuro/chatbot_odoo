@@ -79,7 +79,7 @@ _stock_pendiente: dict[str, "Producto"] = {}
 _flush_task: asyncio.Task | None = None
 _buffer_lock: asyncio.Lock | None = None  # se crea en el ciclo de vida
 _STOCK_DEBOUNCE_S = 30.0
-_STOCK_TOPE_BUFFER = 3000
+_STOCK_TOPE_BUFFER = 10000
 
 # --- catálogo caliente en memoria ------------------------------------------
 # Leer miles de productos de Sheets en vivo tarda 1-5 s. Un refresco periódico
@@ -777,15 +777,31 @@ def _escribir_flush(backend, pendientes: dict[str, Producto]) -> int:
     return len(fusionado)
 
 
+_flush_en_curso = False  # ver `_flush_stock`
+
+
 async def _flush_stock(backend) -> None:
     """Vuelca el buffer a una sola escritura. Idempotente: si no hay nada
-    pendiente, no toca Sheets."""
+    pendiente, no toca Sheets.
+
+    Con tráfico muy rápido de Odoo (varios productos por segundo), el buffer
+    se queda por encima del tope apenas un flush falla y reencola — y como
+    cada request de /stock/sync vuelve a chequear el tope, ESE mismo estado
+    disparaba un `_flush_stock` nuevo en cada request mientras el anterior
+    seguía en curso. Varios flushes concurrentes, cada uno con 2-3 llamadas
+    de escritura, terminaban golpeando la cuota de Sheets todos a la vez —
+    visto en vivo durante la carga real de 50k+ productos. `_flush_en_curso`
+    asegura que solo haya UN flush activo: los disparos de más simplemente no
+    hacen nada (el próximo request, cuando el flush termine, ya dispara el
+    siguiente con lo que se haya acumulado mientras tanto)."""
+    global _flush_en_curso
     assert _buffer_lock is not None
     async with _buffer_lock:
-        if not _stock_pendiente:
+        if not _stock_pendiente or _flush_en_curso:
             return
         pendientes = dict(_stock_pendiente)
         _stock_pendiente.clear()
+        _flush_en_curso = True
     try:
         total = await asyncio.to_thread(_escribir_flush, backend, pendientes)
         log.info(
@@ -799,6 +815,9 @@ async def _flush_stock(backend) -> None:
             for code, prod in pendientes.items():
                 _stock_pendiente.setdefault(code, prod)
         log.exception("flush stock falló — %d productos reencolados", len(pendientes))
+    finally:
+        async with _buffer_lock:
+            _flush_en_curso = False
 
 
 async def _flush_tras_pausa(backend) -> None:
