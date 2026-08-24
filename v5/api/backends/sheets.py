@@ -228,6 +228,10 @@ class BackendSheets(Backend):
         self._candado = threading.RLock()
         self._cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
         self._ttl = ttl_cache_s
+        # Metadata de grilla (sheetId + filas asignadas) por (doc, pestaña),
+        # para poder agrandar la hoja antes de escribir más allá de su
+        # tamaño actual — ver `_asegurar_capacidad`.
+        self._grilla: dict[tuple[str, str], tuple[int, int]] = {}
 
     # --- plomería -------------------------------------------------------------
     def _api(self):
@@ -310,6 +314,49 @@ class BackendSheets(Backend):
             fila_inicio += len(trozo)
         return lotes
 
+    def _sheet_id_y_filas(self, doc: str, pestana: str) -> tuple[int, int]:
+        """(sheetId, filas asignadas a la grilla) — Sheets rechaza escribir
+        más allá de las filas que la grilla tiene reservadas ("exceeds grid
+        limits"), aunque la hoja esté vacía más abajo. Se cachea porque
+        cambia poco y evita una llamada extra en cada escritura normal."""
+        clave = (doc, pestana)
+        if clave in self._grilla:
+            return self._grilla[clave]
+        meta = self._api().spreadsheets().get(
+            spreadsheetId=doc, fields="sheets.properties"
+        ).execute(num_retries=3)
+        for hoja in meta.get("sheets", []):
+            props = hoja.get("properties", {})
+            if props.get("title") == pestana:
+                sheet_id = props["sheetId"]
+                filas = props.get("gridProperties", {}).get("rowCount", 1000)
+                self._grilla[clave] = (sheet_id, filas)
+                return (sheet_id, filas)
+        raise ValueError(f"Pestaña {pestana!r} no existe en el documento {doc}")
+
+    def _asegurar_capacidad(self, doc: str, pestana: str, filas_necesarias: int) -> None:
+        """Agranda la grilla de la pestaña si hace falta ANTES de escribir.
+        Con catálogos que crecen con el tiempo (Odoo re-sincronizando 50k
+        productos), la hoja empieza con menos filas de las que hacen falta y
+        `values.update` más allá del tamaño actual falla con "exceeds grid
+        limits" — se vio en vivo con el sync real (grilla en 5001 filas,
+        catálogo creciendo más allá de eso)."""
+        sheet_id, filas_actuales = self._sheet_id_y_filas(doc, pestana)
+        if filas_actuales >= filas_necesarias:
+            return
+        nuevo_total = filas_necesarias + 1000  # margen para que no haya que agrandar en cada flush
+        self._api().spreadsheets().batchUpdate(
+            spreadsheetId=doc,
+            body={"requests": [{
+                "updateSheetProperties": {
+                    "properties": {"sheetId": sheet_id,
+                                   "gridProperties": {"rowCount": nuevo_total}},
+                    "fields": "gridProperties.rowCount",
+                }
+            }]},
+        ).execute(num_retries=3)
+        self._grilla[(doc, pestana)] = (sheet_id, nuevo_total)
+
     def _escribir_todo(self, pestana: str, registros: list[dict],
                        documento_id: str | None = None) -> None:
         """Reescribe la pestaña completa, por lotes. Escribe PRIMERO y limpia
@@ -325,6 +372,7 @@ class BackendSheets(Backend):
         total_filas = 1 + len(filas)  # + encabezado
 
         with self._candado:
+            self._asegurar_capacidad(doc, pestana, total_filas)
             api = self._api().spreadsheets().values()
             for rango, valores in lotes:
                 api.update(

@@ -282,3 +282,67 @@ def test_lotes_de_escritura_producto_real_no_excede_tam_lote():
         cuerpo = valores[1:] if rango == "A1" else valores
         assert len(cuerpo) <= 5000
     assert sum(len(v[1:] if r == "A1" else v) for r, v in lotes) == 50_000
+
+
+# --- agrandar la grilla antes de escribir más allá de su tamaño actual ---
+# Regresión de un bug real en vivo: la grilla de Stock_Real tenía 5001 filas
+# reservadas; al crecer el catálogo por encima de eso, `values.update` fallaba
+# con "exceeds grid limits" en cada flush, sin importar cuántas veces se
+# reintentara — nunca se agrandaba la hoja.
+
+class _ApiFalsa:
+    """Reemplaza b._api() para simular spreadsheets().get()/batchUpdate()."""
+
+    def __init__(self, sheet_id=42, filas_actuales=5001):
+        self.filas_actuales = filas_actuales
+        self.sheet_id = sheet_id
+        self.batch_update_llamado_con = None
+        self._ultima_operacion = ""
+
+    def spreadsheets(self):
+        return self
+
+    def get(self, spreadsheetId, fields):
+        self._ultima_operacion = "get"
+        return self
+
+    def batchUpdate(self, spreadsheetId, body):
+        self._ultima_operacion = "batchUpdate"
+        self.batch_update_llamado_con = body
+        req = body["requests"][0]["updateSheetProperties"]
+        self.filas_actuales = req["properties"]["gridProperties"]["rowCount"]
+        return self
+
+    def execute(self, num_retries=3):
+        if self._ultima_operacion == "batchUpdate":
+            return {}
+        return {"sheets": [{"properties": {
+            "title": "Stock_Real", "sheetId": self.sheet_id,
+            "gridProperties": {"rowCount": self.filas_actuales},
+        }}]}
+
+
+def test_asegurar_capacidad_no_agranda_si_ya_alcanza():
+    b = BackendSheets(documento_id="doc-test")
+    api = _ApiFalsa(filas_actuales=10_000)
+    b._api = lambda: api  # type: ignore[method-assign]
+
+    b._asegurar_capacidad("doc-test", "Stock_Real", 5001)
+    assert api.batch_update_llamado_con is None  # no hizo falta agrandar
+
+
+def test_asegurar_capacidad_agranda_cuando_no_alcanza():
+    b = BackendSheets(documento_id="doc-test")
+    api = _ApiFalsa(filas_actuales=5001)
+    b._api = lambda: api  # type: ignore[method-assign]
+
+    b._asegurar_capacidad("doc-test", "Stock_Real", 50_001)
+    assert api.batch_update_llamado_con is not None
+    nuevo = api.batch_update_llamado_con["requests"][0]["updateSheetProperties"]
+    assert nuevo["properties"]["sheetId"] == 42
+    assert nuevo["properties"]["gridProperties"]["rowCount"] >= 50_001
+    # queda cacheado: una segunda llamada con el mismo tamaño no debe volver
+    # a pedir metadata ni agrandar de nuevo.
+    api.batch_update_llamado_con = None
+    b._asegurar_capacidad("doc-test", "Stock_Real", 50_001)
+    assert api.batch_update_llamado_con is None
