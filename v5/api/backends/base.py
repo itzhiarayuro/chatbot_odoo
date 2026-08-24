@@ -41,6 +41,15 @@ class Backend(ABC):
         caliente en memoria (el catálogo). Los backends con lectura lenta
         (Sheets) la implementan; los de memoria no la necesitan — no-op."""
 
+    def reiniciar_conversaciones(self) -> dict[str, int]:
+        """Borra el estado de CONVERSACIÓN (clientes en curso, consentimientos,
+        carritos, pedidos, envíos, perfiles, pagos parciales) para arrancar una
+        demo desde cero. NUNCA toca catálogo (Stock_Real) ni la base de clientes
+        con crédito/KYC (Clientes_Seguridad, Condiciones_Comerciales) — eso es
+        dato de negocio, no algo que se "reinicie". No-op por defecto (memoria
+        ya se reinicia sola con cada despliegue/reinicio del proceso)."""
+        return {}
+
     # --- clientes -------------------------------------------------------------
     @abstractmethod
     def listar_clientes(self) -> list[Cliente]: ...

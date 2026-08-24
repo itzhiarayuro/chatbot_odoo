@@ -140,3 +140,54 @@ def test_reemplazar_productos_documento_unico():
     args, kwargs = escrituras[0]
     assert args[0] == "Stock_Real"
     assert kwargs.get("documento_id") == "doc-unico"
+
+
+def test_reiniciar_conversaciones_vacia_solo_pestanas_de_conversacion():
+    """Borra Clientes/Consentimientos/Carritos/Pedidos/Envios/Perfil_Cliente/
+    Pagos_Parciales, pero NUNCA Stock_Real ni Clientes_Seguridad ni
+    Condiciones_Comerciales — esas son catálogo y base de negocio, no estado
+    de conversación."""
+    almacen = _FalsoAlmacen()
+    almacen.tablas["Clientes"] = [{"telefono": "300"}]
+    almacen.tablas["Consentimientos"] = [{"id_cliente": "CLI-1"}]
+    almacen.tablas["Carritos"] = [{"telefono": "300"}]
+    almacen.tablas["Pedidos"] = [{"pedido_id": "PED-1"}]
+    almacen.tablas["Envios"] = [{"pedido_id": "PED-1"}]
+    almacen.tablas["Perfil_Cliente"] = [{"id_cliente": "CLI-1"}]
+    almacen.tablas["Pagos_Parciales"] = [{"pedido_id": "PED-1"}]
+    almacen.tablas["Stock_Real"] = [{"default_code": "X1"}]
+    almacen.tablas["Clientes_Seguridad"] = [{"id_cliente": "CLI-1"}]
+    almacen.tablas["Condiciones_Comerciales"] = [{"id_cliente": "CLI-1"}]
+
+    b = _backend_con_almacen(almacen)
+    borrados = b.reiniciar_conversaciones()
+
+    assert borrados == {
+        "Clientes": 1, "Consentimientos": 1, "Carritos": 1, "Pedidos": 1,
+        "Envios": 1, "Perfil_Cliente": 1, "Pagos_Parciales": 1,
+    }
+    for pestana in borrados:
+        assert almacen.tablas[pestana] == []
+    # Intactos: catálogo y base de negocio.
+    assert almacen.tablas["Stock_Real"] == [{"default_code": "X1"}]
+    assert almacen.tablas["Clientes_Seguridad"] == [{"id_cliente": "CLI-1"}]
+    assert almacen.tablas["Condiciones_Comerciales"] == [{"id_cliente": "CLI-1"}]
+
+
+def test_reiniciar_conversaciones_no_para_si_una_pestana_falla():
+    almacen = _FalsoAlmacen()
+    almacen.tablas["Clientes"] = [{"telefono": "300"}]
+    b = _backend_con_almacen(almacen)
+
+    original = b._leer
+
+    def _leer_con_fallo(pestana, usar_cache=True, documento_id=None):
+        if pestana == "Carritos":
+            raise RuntimeError("pestaña no existe")
+        return original(pestana, usar_cache=usar_cache, documento_id=documento_id)
+
+    b._leer = _leer_con_fallo  # type: ignore[method-assign]
+
+    borrados = b.reiniciar_conversaciones()
+    assert borrados["Carritos"] == -1
+    assert borrados["Clientes"] == 1  # el resto sí se procesó

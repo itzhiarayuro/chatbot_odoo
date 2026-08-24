@@ -319,6 +319,29 @@ class BackendSheets(Backend):
             ).execute(num_retries=3)
         self._cache.pop((doc, pestana), None)
 
+    # --- reinicio de demo -------------------------------------------------------
+    # Pestañas de CONVERSACIÓN (viven en el documento operativo) — se vacían.
+    # Nunca incluye Stock_Real, Clientes_Seguridad ni Condiciones_Comerciales.
+    _PESTANAS_CONVERSACION = (
+        "Clientes", "Consentimientos", "Carritos", "Pedidos", "Envios",
+        "Perfil_Cliente", "Pagos_Parciales",
+    )
+
+    def reiniciar_conversaciones(self) -> dict[str, int]:
+        """Devuelve, por pestaña, cuántas filas se borraron (-1 si la pestaña
+        no existe o falló — no detiene el resto, para que una pestaña que el
+        usuario aún no creó no bloquee el reinicio de las demás)."""
+        borrados: dict[str, int] = {}
+        for pestana in self._PESTANAS_CONVERSACION:
+            try:
+                actuales = self._leer(pestana, usar_cache=False, documento_id=self.documento_id)
+                self._escribir_todo(pestana, [], documento_id=self.documento_id)
+                borrados[pestana] = len(actuales)
+            except Exception:
+                log.warning("reiniciar_conversaciones: no se pudo vaciar %s", pestana, exc_info=True)
+                borrados[pestana] = -1
+        return borrados
+
     # --- catálogo -------------------------------------------------------------
     def refrescar_cache(self) -> None:
         """Fuerza la relectura del catálogo para renovar el caché. La API la

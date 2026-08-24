@@ -231,6 +231,22 @@ async def health():
     return {"ok": True, "version": "5.0.0"}
 
 
+@app.post("/admin/reiniciar-conversaciones", tags=["sistema"])
+async def reiniciar_conversaciones(x_api_key: str | None = Header(default=None),
+                                   api_key: str | None = None):
+    """Para arrancar una demo desde cero: borra clientes en curso,
+    consentimientos, carritos, pedidos, envíos, perfiles y pagos parciales.
+    NUNCA toca el catálogo (Stock_Real) ni la base de clientes con
+    crédito/KYC (Clientes_Seguridad, Condiciones_Comerciales) — eso es dato
+    de negocio, no estado de conversación. También limpia la memoria
+    conversacional (RAM) del proceso."""
+    _verificar_token(x_api_key or api_key)
+    backend = obtener_backend()
+    borrados = await asyncio.to_thread(backend.reiniciar_conversaciones)
+    _memoria._por_identidad.clear()
+    return {"ok": True, "filas_borradas": borrados}
+
+
 # ---------------------------------------------------------------------------
 # /chat
 # ---------------------------------------------------------------------------
