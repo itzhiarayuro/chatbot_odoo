@@ -206,6 +206,10 @@ class Cliente(BaseModel):
     # eso en vez de validar el NIT.
     esperando_nit: bool = False
     nit_intentos: int = 0
+    # Cuando la identificación no está en la base y el teléfono tampoco lo
+    # identifica: se pregunta explícitamente si es cliente nuevo (typo vs.
+    # registro real) antes de arrancar el registro o dejarlo reintentar.
+    confirmar_nuevo: bool = False
     # Cuando el número de identificación no está en la base: preguntas
     # mínimas para crear el perfil ("nombre" -> "ciudad" -> "correo" -> "").
     registro_paso: str = ""

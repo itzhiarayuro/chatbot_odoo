@@ -108,6 +108,16 @@ MENSAJE_IDENTIFICACION_OK = (
 
 # --- Fase 2b: registro — la identificación no está en la base ----------------
 
+MENSAJE_CONFIRMAR_NUEVO = (
+    "No encontré ese número de identificación en nuestra base.\n\n"
+    "¿Es usted cliente nuevo? Responda *Sí* o *No*."
+)
+
+MENSAJE_REINTENTAR_ID = (
+    "Entendido, verifique el número e inténtelo de nuevo.\n\n"
+    + MENSAJE_PEDIR_ID
+)
+
 MENSAJE_REGISTRO_NOMBRE = (
     "No encontré ese número de identificación en nuestra base. Vamos a "
     "crear su perfil, son solo un par de preguntas.\n\n"
@@ -364,13 +374,29 @@ def gate_nit(
          ningún control.
 
     Si no hay ficha con ese número Y el cliente todavía no está identificado
-    por teléfono, se asume que es un cliente nuevo y se pasa a `gate_registro`
-    (crear su perfil) en vez de reintentar — no es una contraseña que se
-    pueda haber tecleado mal contra una cuenta existente, es simplemente un
-    número que no está en la base todavía. Si el cliente SÍ está identificado
-    por teléfono pero el número no coincide con su propia ficha, ahí sí se
-    reintenta (puede ser un typo de su propio NIT).
+    por teléfono, no se asume nada: puede ser un typo o puede ser un cliente
+    nuevo, así que se pregunta explícitamente (`confirmar_nuevo`) antes de
+    arrancar `gate_registro` — si dice que no es nuevo, se le deja reintentar
+    el número en vez de forzarlo a un registro que no le corresponde. Si el
+    cliente SÍ está identificado por teléfono pero el número no coincide con
+    su propia ficha, ahí sí se reintenta directo (es un typo de su propio NIT,
+    no hay ambigüedad sobre si es nuevo).
     """
+    if cliente.confirmar_nuevo:
+        decision = interpretar_consentimiento(texto_usuario)
+        if decision is True:
+            cliente.confirmar_nuevo = False
+            cliente.esperando_nit = False
+            cliente.nit_intentos = 0
+            cliente.etapa = EtapaFlujo.REGISTRO
+            cliente.registro_paso = "nombre"
+            return ResultadoGate(bloquear=True, texto=MENSAJE_REGISTRO_NOMBRE, cliente=cliente)
+        if decision is False:
+            cliente.confirmar_nuevo = False
+            # esperando_nit sigue True: el siguiente turno vuelve a validar.
+            return ResultadoGate(bloquear=True, texto=MENSAJE_REINTENTAR_ID, cliente=cliente)
+        return ResultadoGate(bloquear=True, texto=MENSAJE_CONFIRMAR_NUEVO, cliente=cliente)
+
     if not cliente.esperando_nit:
         return ResultadoGate(bloquear=False, cliente=cliente)
 
@@ -389,14 +415,11 @@ def gate_nit(
         return _resultado_ficha_adoptada(cliente, config)
 
     if not cliente.id_cliente:
-        # No es un reintento de una cuenta conocida: es un número nuevo.
-        # Arranca el registro en vez de pedirlo de nuevo.
-        cliente.esperando_nit = False
-        cliente.nit_intentos = 0
+        # No es un reintento de una cuenta conocida: puede ser un typo o un
+        # cliente nuevo — se pregunta antes de decidir, no se asume.
         cliente.nit = nit
-        cliente.etapa = EtapaFlujo.REGISTRO
-        cliente.registro_paso = "nombre"
-        return ResultadoGate(bloquear=True, texto=MENSAJE_REGISTRO_NOMBRE, cliente=cliente)
+        cliente.confirmar_nuevo = True
+        return ResultadoGate(bloquear=True, texto=MENSAJE_CONFIRMAR_NUEVO, cliente=cliente)
 
     cliente.nit_intentos += 1
     if cliente.nit_intentos >= _MAX_INTENTOS_NIT:

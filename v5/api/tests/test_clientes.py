@@ -7,9 +7,11 @@ from ..flujo import (
     MENSAJE_HABEAS,
     MENSAJE_RECHAZO,
     MENSAJE_BLOQUEADO_CARTERA,
+    MENSAJE_CONFIRMAR_NUEVO,
     MENSAJE_IDENTIFICACION_OK,
     MENSAJE_NIT_INCORRECTO,
     MENSAJE_PEDIR_ID,
+    MENSAJE_REINTENTAR_ID,
     MENSAJE_REGISTRO_CIUDAD,
     MENSAJE_REGISTRO_CORREO,
     MENSAJE_REGISTRO_LISTO,
@@ -360,9 +362,9 @@ def test_gate_identificacion_idempotente_ya_en_asesoria(backend):
 
 # --- Fase 2b: registro cuando la identificación no está en la base ---
 
-def test_gate_nit_no_encontrado_arranca_registro(backend):
-    """Número nuevo, identificación que no está en la base → arranca registro
-    en vez de reintentar (no es una contraseña de una cuenta existente)."""
+def test_gate_nit_no_encontrado_pregunta_si_es_nuevo(backend):
+    """Número nuevo, identificación que no está en la base → pregunta si es
+    cliente nuevo en vez de asumirlo (puede ser un typo)."""
     cliente = Cliente(canal="telegram", chat_id="400", telefono="3001112222")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
@@ -371,10 +373,48 @@ def test_gate_nit_no_encontrado_arranca_registro(backend):
 
     r = gate_nit(backend, cliente, "1234567890")
     assert r.bloquear
+    assert r.texto == MENSAJE_CONFIRMAR_NUEVO
+    assert cliente.confirmar_nuevo is True
+    assert cliente.etapa.value != "REGISTRO"  # todavía no arranca el registro
+
+
+def test_gate_nit_confirma_nuevo_arranca_registro(backend):
+    cliente = Cliente(canal="telegram", chat_id="403", telefono="3001114444")
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)
+    gate_identificacion(backend, cliente, "hola")
+    gate_nit(backend, cliente, "1234567890")
+    assert cliente.confirmar_nuevo is True
+
+    r = gate_nit(backend, cliente, "Sí")
+    assert r.bloquear
     assert r.texto == MENSAJE_REGISTRO_NOMBRE
     assert cliente.etapa.value == "REGISTRO"
     assert cliente.registro_paso == "nombre"
-    assert cliente.nit == "1234567890"
+    assert cliente.confirmar_nuevo is False
+
+
+def test_gate_nit_no_es_nuevo_deja_reintentar(backend):
+    """Si dice que NO es cliente nuevo, se le deja reintentar el número (era
+    un typo) en vez de forzarlo a un registro que no le corresponde."""
+    cliente = Cliente(canal="telegram", chat_id="404", telefono="3001115555")
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)
+    gate_identificacion(backend, cliente, "hola")
+    gate_nit(backend, cliente, "1234567890")
+    assert cliente.confirmar_nuevo is True
+
+    r = gate_nit(backend, cliente, "No")
+    assert r.bloquear
+    assert r.texto == MENSAJE_REINTENTAR_ID
+    assert cliente.confirmar_nuevo is False
+    assert cliente.etapa.value != "REGISTRO"
+    assert cliente.esperando_nit is True  # sigue esperando el número correcto
+
+    # Ahora sí acierta el número real de un cliente sembrado.
+    r2 = gate_nit(backend, cliente, "900123456")
+    assert not r2.bloquear
+    assert cliente.id_cliente == "CLI-000001"
 
 
 def test_gate_registro_flujo_completo(backend):
@@ -384,7 +424,8 @@ def test_gate_registro_flujo_completo(backend):
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
     gate_identificacion(backend, cliente, "hola")
-    gate_nit(backend, cliente, "9998887770")  # no está en la base → registro
+    gate_nit(backend, cliente, "9998887770")  # no está en la base
+    gate_nit(backend, cliente, "Sí")  # confirma que es cliente nuevo → registro
     assert cliente.etapa.value == "REGISTRO"
 
     r = gate_registro(backend, cliente, "Taller El Motor SAS")
