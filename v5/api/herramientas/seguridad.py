@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from ..ciclo import iniciar_despacho
+from ..ciclo import facturar_y_notificar, iniciar_despacho
 from ..modelos import EstadoPedido, ahora
 from .registro import Contexto, Herramienta
 
@@ -31,7 +31,7 @@ def _pedido_objetivo(ctx: Contexto, pedido_id: str):
     return candidatos[0] if candidatos else None
 
 
-def _verificar(entrada: EntradaVerificarOTP, ctx: Contexto):
+async def _verificar(entrada: EntradaVerificarOTP, ctx: Contexto):
     pedido = _pedido_objetivo(ctx, entrada.pedido_id.strip())
     if not pedido:
         return "No tengo un pedido suyo esperando código de verificación."
@@ -57,6 +57,17 @@ def _verificar(entrada: EntradaVerificarOTP, ctx: Contexto):
 
     pedido.dosfa_verificado = True
     ctx.backend.guardar_pedido(pedido)
+
+    # El código certifica que es la persona de contacto ANTES de entregarle
+    # la factura, no solo antes de despachar: si ya pagó pero factura_numero
+    # sigue vacío, procesar_pago se quedó esperando este código.
+    if pedido.estado == EstadoPedido.PAGADO and not pedido.factura_numero:
+        mensajes = await facturar_y_notificar(ctx.config, ctx.backend, pedido)
+        return (
+            "Código verificado, ya se le generó la factura y el pedido va en "
+            "despacho. Avísale al cliente en corto.",
+            mensajes,
+        )
 
     if pedido.estado in (EstadoPedido.PAGADO, EstadoPedido.FACTURADO) and not pedido.despachado:
         mensajes = iniciar_despacho(ctx.config, ctx.backend, pedido)

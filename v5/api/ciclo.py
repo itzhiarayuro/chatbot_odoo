@@ -156,12 +156,55 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
             )
         return pedido, mensajes
 
-    # --- aprobado: factura, y despacho solo si el 2FA (cuando aplica) ya
-    # está verificado. Invariante de la Fase 6/7: no se libera a logística
-    # sin (pago 100% ∧ 2FA verificado).
+    # --- aprobado: la FACTURA (chat + correo) y el despacho se liberan
+    # juntos, y solo cuando el 2FA (si aplica) ya está verificado. El código
+    # certifica que quien está pagando/recibiendo es la persona de contacto
+    # antes de entregarle la factura — no solo antes de despachar. Invariante
+    # de la Fase 6/7: no se libera factura ni logística sin
+    # (pago 100% ∧ 2FA verificado).
     pedido.estado = EstadoPedido.PAGADO
     pedido.pago_validado_en = ahora()
+    backend.guardar_pedido(pedido)
 
+    if pedido.requiere_2fa and not pedido.dosfa_verificado:
+        mensajes.append(
+            Mensaje(
+                canal=pedido.canal,
+                destino=pedido.destino,
+                tipo="texto",
+                texto=(
+                    "Pago confirmado. Antes de mandarle la factura y despachar "
+                    "necesito el código que le llegó a su correo. Envíemelo por "
+                    "acá cuando lo tenga."
+                ),
+            )
+        )
+        if config.vendedor_destino:
+            mensajes.append(
+                Mensaje(
+                    canal=config.vendedor_canal or pedido.canal,
+                    destino=config.vendedor_destino,
+                    tipo="texto",
+                    texto=(
+                        f"💰 Pedido {pedido.pedido_id} pagado ({pedido.cliente}, "
+                        f"{config.moneda}{pedido.total:g}) — falta 2FA para "
+                        "facturar y despachar."
+                    ),
+                )
+            )
+        return pedido, mensajes
+
+    mensajes.extend(await facturar_y_notificar(config, backend, pedido))
+    return pedido, mensajes
+
+
+async def facturar_y_notificar(config: Config, backend: Backend, pedido: Pedido) -> list[Mensaje]:
+    """Emite la factura, la manda por chat y por correo (si el cliente tiene
+    uno), y libera el despacho. Se llama una sola vez por pedido: desde
+    `procesar_pago` directo (cuando no hace falta esperar 2FA) o desde
+    `herramientas/seguridad.py` en cuanto se verifica el código (cuando sí
+    hace falta)."""
+    mensajes: list[Mensaje] = []
     pdf, nombre, numero = await emitir_factura(config, backend, pedido)
     pedido.factura_numero = numero
     pedido.facturado_en = ahora()
@@ -195,23 +238,10 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
         except Exception:
             log.warning("Fallo enviando factura por correo (pedido %s)", pedido.pedido_id, exc_info=True)
 
-    if pedido.requiere_2fa and not pedido.dosfa_verificado:
-        mensajes.append(
-            Mensaje(
-                canal=pedido.canal,
-                destino=pedido.destino,
-                tipo="texto",
-                texto=(
-                    "Antes de despachar necesito el código que le llegó a su "
-                    "correo. Envíemelo por acá cuando lo tenga."
-                ),
-            )
-        )
-    else:
-        mensajes.extend(iniciar_despacho(config, backend, pedido))
+    mensajes.extend(iniciar_despacho(config, backend, pedido))
 
     if config.vendedor_destino:
-        estado_txt = "ya salió a ruta" if pedido.despachado else "falta 2FA para despachar"
+        estado_txt = "ya salió a ruta" if pedido.despachado else "pendiente de despacho"
         mensajes.append(
             Mensaje(
                 canal=config.vendedor_canal or pedido.canal,
@@ -224,7 +254,7 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
             )
         )
 
-    return pedido, mensajes
+    return mensajes
 
 
 def iniciar_despacho(config: Config, backend: Backend, pedido: Pedido) -> list[Mensaje]:
