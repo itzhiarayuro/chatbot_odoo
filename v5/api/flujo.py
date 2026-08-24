@@ -42,14 +42,23 @@ MENSAJE_HABEAS = (
 )
 
 MENSAJE_RECHAZO = (
-    "Listo, no hay problema. Sin esa autorización no puedo atenderlo por "
-    "acá. Si más adelante cambia de opinión, escríbame y empezamos de cero."
+    "Entendido, sin esa autorización no puedo tomar su pedido por acá.\n\n"
+    "Si en realidad sí quiere continuar, ¿le reenvío la autorización de "
+    "tratamiento de datos para intentarlo de nuevo?\n"
+    "Responda *Sí* o *No*."
 )
 
-MENSAJE_YA_RECHAZADO = (
-    "En este chat quedó registrada su decisión de no autorizar el uso de "
-    "datos. Si quiere continuar, escriba *Acepto* y retomamos."
-)
+# Se muestra cada vez que ya rechazó antes y escribe algo que no es un sí/no
+# claro a la oferta de reenvío — recuerda la oferta en vez de exigir la
+# palabra exacta "Acepto" de la nada.
+MENSAJE_YA_RECHAZADO = MENSAJE_RECHAZO
+
+
+def _mensaje_rechazo_final(telefono: str) -> str:
+    return (
+        "Entendido, no hay problema. Si más adelante quiere retomar su "
+        f"pedido, puede comunicarse al {telefono}."
+    )
 
 # --- Fase 2: identificación (cédula/NIT) + tipo de cliente resuelto interno --
 #
@@ -222,26 +231,51 @@ class ResultadoGate:
         self.cliente = cliente
 
 
+def _telefono_contacto(config: Config | None) -> str:
+    if not config:
+        return "nuestro número de atención"
+    return config.negocio_telefono or config.cartera_telefono or "nuestro número de atención"
+
+
 def gate_consentimiento(
-    backend: Backend, cliente: Cliente, texto_usuario: str
+    backend: Backend, cliente: Cliente, texto_usuario: str, config: Config | None = None
 ) -> ResultadoGate:
-    """Primer filtro de cada turno. Idempotente."""
+    """Primer filtro de cada turno. Idempotente.
+
+    Un rechazo no cierra la puerta de una: se le ofrece reenviar la
+    autorización (por si fue un error o cambió de opinión) antes de
+    remitirlo a un número de contacto. `oferta_reenvio_habeas` distingue esa
+    pregunta de sí/no ("¿se la reenvío?") de la pregunta real de Habeas Data
+    ("¿autoriza el tratamiento?") — sin la bandera, un "sí" a la primera se
+    confundiría con aceptar los términos sin haberlos vuelto a mostrar."""
     existente = consentimiento_de(backend, cliente)
     if existente and existente.aceptado:
         cliente.consentimiento_aceptado = True
+        cliente.oferta_reenvio_habeas = False
         if cliente.etapa == EtapaFlujo.CONSENTIMIENTO:
             cliente.etapa = EtapaFlujo.IDENTIFICACION
         return ResultadoGate(bloquear=False, cliente=cliente)
 
     decision = interpretar_consentimiento(texto_usuario)
 
+    if cliente.oferta_reenvio_habeas:
+        if decision is True:
+            cliente.oferta_reenvio_habeas = False
+            return ResultadoGate(bloquear=True, texto=MENSAJE_HABEAS, cliente=cliente)
+        if decision is False:
+            cliente.oferta_reenvio_habeas = False
+            texto = _mensaje_rechazo_final(_telefono_contacto(config))
+            return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
+        return ResultadoGate(bloquear=True, texto=MENSAJE_RECHAZO, cliente=cliente)
+
     if existente and not existente.aceptado:
         if decision is True:
             registrar_consentimiento(backend, cliente, True)
             return ResultadoGate(bloquear=False, cliente=cliente)
-        if decision is False:
-            return ResultadoGate(bloquear=True, texto=MENSAJE_RECHAZO, cliente=cliente)
-        return ResultadoGate(bloquear=True, texto=MENSAJE_YA_RECHAZADO, cliente=cliente)
+        # Cualquier otra cosa (incluido un "No" explícito) abre la oferta de
+        # reenvío en vez de cerrar de una: puede haber sido un error.
+        cliente.oferta_reenvio_habeas = True
+        return ResultadoGate(bloquear=True, texto=MENSAJE_RECHAZO, cliente=cliente)
 
     # Sin registro todavía
     if decision is True:
@@ -249,6 +283,7 @@ def gate_consentimiento(
         return ResultadoGate(bloquear=False, cliente=cliente)
     if decision is False:
         registrar_consentimiento(backend, cliente, False)
+        cliente.oferta_reenvio_habeas = True
         return ResultadoGate(bloquear=True, texto=MENSAJE_RECHAZO, cliente=cliente)
     return ResultadoGate(bloquear=True, texto=MENSAJE_HABEAS, cliente=cliente)
 

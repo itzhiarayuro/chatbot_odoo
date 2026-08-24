@@ -279,7 +279,7 @@ async def chat(
         return SalidaChat(respuesta=gate.texto, pedir_telefono=False, ms=ms)
 
     # Habeas Data: sin autorización el agente de ventas no corre.
-    salida = _bloqueado(gate_consentimiento(backend, cliente, body.texto or ""))
+    salida = _bloqueado(gate_consentimiento(backend, cliente, body.texto or "", _config))
     if salida:
         return salida
 

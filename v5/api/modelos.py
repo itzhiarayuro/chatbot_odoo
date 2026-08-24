@@ -193,6 +193,11 @@ class Cliente(BaseModel):
     ref_ultimo_pedido: str = ""
     cupo_credito: float = 0.0
     consentimiento_aceptado: bool = False
+    # Tras un rechazo, se le ofrece reenviar la autorización en vez de exigir
+    # que escriba "Acepto" de la nada. Esta bandera distingue "le estoy
+    # preguntando si quiere que se la reenvíe" (sí/no genérico) de "le estoy
+    # mostrando el Habeas Data real y espero Acepto/No acepto".
+    oferta_reenvio_habeas: bool = False
     etapa: EtapaFlujo = EtapaFlujo.CONSENTIMIENTO
     # --- v5 Fase 2: distingue "esperando crédito/contado" de "esperando el
     # NIT" — las dos preguntas comparten etapa=TIPO, así que sin esta bandera

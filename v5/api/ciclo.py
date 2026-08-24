@@ -11,6 +11,7 @@ El switch de facturación vive acá:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 
@@ -21,6 +22,7 @@ from .config import Config
 from .documentos import factura as factura_pdf
 from .logistica import simulador
 from .modelos import EstadoPedido, Mensaje, Pedido, ahora
+from .seguridad.otp import enviar_factura
 
 log = logging.getLogger(__name__)
 
@@ -179,6 +181,19 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
             archivo_nombre=nombre,
         )
     )
+
+    # Canal adicional: la factura también se manda por correo si el cliente
+    # tiene uno cargado. No bloquea ni interrumpe el flujo si falla o no hay
+    # correo/credenciales — el chat ya entregó la factura como canal principal.
+    cliente = backend.obtener_cliente_por_telefono(pedido.telefono)
+    if cliente and cliente.correo:
+        try:
+            await asyncio.to_thread(
+                enviar_factura, config, cliente.correo, pedido.pedido_id,
+                numero, pedido.total_con_iva(config.iva_pct), pdf, nombre,
+            )
+        except Exception:
+            log.warning("Fallo enviando factura por correo (pedido %s)", pedido.pedido_id, exc_info=True)
 
     if pedido.requiere_2fa and not pedido.dosfa_verificado:
         mensajes.append(

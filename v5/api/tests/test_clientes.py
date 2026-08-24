@@ -22,6 +22,7 @@ from ..flujo import (
     interpretar_consentimiento,
     validar_nit,
 )
+from ..config import Config
 from ..herramientas.clientes import (
     EntradaConsultarCliente,
     EntradaRegistrarCliente,
@@ -70,9 +71,41 @@ def test_rechazo_cierra(backend):
     cons = backend.listar_consentimientos()
     assert len(cons) == 1
     assert cons[0].aceptado is False
-    # Un segundo mensaje de venta sigue bloqueado
+    assert cliente.oferta_reenvio_habeas is True
+    # Un segundo mensaje de venta sigue bloqueado (recuerda la oferta)
     r2 = gate_consentimiento(backend, cliente, "entonces véndame balatas")
     assert r2.bloquear
+
+
+def test_rechazo_luego_reenvio_muestra_habeas_de_nuevo(backend):
+    """Tras rechazar, un 'Sí' a la oferta de reenvío muestra el Habeas Data
+    real (no acepta a ciegas solo por haber dicho 'sí' a la oferta)."""
+    cliente = Cliente(canal="telegram", chat_id="108")
+    gate_consentimiento(backend, cliente, "No acepto")
+    assert cliente.oferta_reenvio_habeas is True
+
+    r = gate_consentimiento(backend, cliente, "Sí")
+    assert r.bloquear
+    assert r.texto == MENSAJE_HABEAS
+    assert cliente.oferta_reenvio_habeas is False
+    assert cliente.consentimiento_aceptado is False  # todavía no aceptó los términos
+
+    r2 = gate_consentimiento(backend, cliente, "Acepto")
+    assert not r2.bloquear
+    assert cliente.consentimiento_aceptado is True
+
+
+def test_rechazo_luego_declina_reenvio_remite_a_telefono(backend):
+    """Un 'No' a la oferta de reenvío cierra con el teléfono de contacto."""
+    config = Config(negocio_telefono="3001234567")
+    cliente = Cliente(canal="telegram", chat_id="109")
+    gate_consentimiento(backend, cliente, "No acepto", config)
+    assert cliente.oferta_reenvio_habeas is True
+
+    r = gate_consentimiento(backend, cliente, "No", config)
+    assert r.bloquear
+    assert "3001234567" in r.texto
+    assert cliente.oferta_reenvio_habeas is False
 
 
 def test_acepta_y_reconoce_por_nombre(backend):

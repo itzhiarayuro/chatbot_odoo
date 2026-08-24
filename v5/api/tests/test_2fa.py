@@ -105,6 +105,56 @@ async def test_verificar_libera_despacho_si_ya_pagado(config):
     assert pedido_pagado.estado == EstadoPedido.FACTURADO
     assert pedido_pagado.despachado is False
 
+
+@pytest.mark.asyncio
+async def test_procesar_pago_envia_factura_por_correo_si_cliente_tiene_correo(config, monkeypatch):
+    """Tras confirmarse el pago, si el cliente (persistido, no solo el ctx)
+    tiene correo, se manda la factura por Gmail como canal adicional."""
+    from .. import ciclo
+
+    backend = _backend_con_producto()
+    cliente = Cliente(telefono="3000000123", chat_id="1", canal="telegram",
+                      correo="cliente@gmail.com")
+    backend.guardar_cliente(cliente)
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    _registrar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+    pedido = backend.listar_pedidos()[0]
+
+    llamadas = []
+    monkeypatch.setattr(
+        ciclo, "enviar_factura",
+        lambda cfg, correo, pid, num, total, pdf, nombre: llamadas.append(correo) or True,
+    )
+
+    await procesar_pago(config, backend, pedido, aprobado=True)
+    assert llamadas == ["cliente@gmail.com"]
+
+
+@pytest.mark.asyncio
+async def test_procesar_pago_sin_cliente_persistido_no_falla(config, monkeypatch):
+    """Si el teléfono no tiene Cliente guardado en el backend (solo vivía en
+    el Contexto), no debe intentar enviar correo ni romper el pago."""
+    from .. import ciclo
+
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    _registrar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+    pedido = backend.listar_pedidos()[0]
+
+    llamadas = []
+    monkeypatch.setattr(
+        ciclo, "enviar_factura",
+        lambda *a, **k: llamadas.append(1) or True,
+    )
+
+    pedido_final, _ = await procesar_pago(config, backend, pedido, aprobado=True)
+    assert pedido_final.estado == EstadoPedido.FACTURADO
+    assert llamadas == []
+
     # Ahora llega el código correcto
     codigo = backend.obtener_pedido(pedido.pedido_id).dosfa_codigo
     _verificar(EntradaVerificarOTP(codigo=codigo), ctx)
