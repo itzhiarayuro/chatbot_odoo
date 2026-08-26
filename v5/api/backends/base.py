@@ -92,10 +92,17 @@ class Backend(ABC):
         return None
 
     def obtener_ficha_por_nit(self, nit: str) -> FichaCliente | None:
-        """Ficha cuyo NIT coincide (comparando solo dígitos, sin el de
-        verificación). Es lo que permite, en la demo por Telegram, que desde un
-        mismo número el usuario 'sea' distintos clientes según el NIT que
-        escriba; en producción por WhatsApp el número ya identifica al cliente."""
+        """Ficha cuyo número de documento coincide (comparando solo dígitos,
+        sin el de verificación). Es lo que permite, en la demo por Telegram, que
+        desde un mismo número el usuario 'sea' distintos clientes según el
+        número que escriba; en producción por WhatsApp el número ya identifica
+        al cliente.
+
+        Devuelve la PRIMERA coincidencia — úsalo solo cuando ya se sabe que hay
+        como mucho una (p.ej. validando el propio NIT ya cargado). Para buscar
+        por un número suelto, sin saber aún de cuál cliente es, usa
+        `obtener_fichas_por_numero_documento`: el mismo número puede
+        pertenecer a la cédula de un cliente y al NIT de otro."""
         objetivo = re.sub(r"\D", "", nit or "")
         if not objetivo:
             return None
@@ -103,6 +110,20 @@ class Backend(ABC):
             if re.sub(r"\D", "", f.nit) == objetivo:
                 return f
         return None
+
+    def obtener_fichas_por_numero_documento(self, numero: str) -> list[FichaCliente]:
+        """Todas las fichas cuyo número de documento coincide (dígitos, sin
+        verificación) — cédula o NIT indistintamente. Cédula y NIT son
+        identificadores independientes (en Colombia el NIT de una persona
+        natural suele ser su propia cédula + dígito de verificación), así que
+        el mismo número puede legítimamente pertenecer a dos clientes
+        distintos: uno registrado por cédula, otro por NIT. Cuando esta lista
+        trae más de un resultado, hace falta el tipo de documento para saber
+        cuál es — nunca se debe adoptar el primero a ciegas."""
+        objetivo = re.sub(r"\D", "", numero or "")
+        if not objetivo:
+            return []
+        return [f for f in self.listar_fichas() if re.sub(r"\D", "", f.nit) == objetivo]
 
     def obtener_ficha_por_nombre(self, nombre: str) -> FichaCliente | None:
         from difflib import SequenceMatcher

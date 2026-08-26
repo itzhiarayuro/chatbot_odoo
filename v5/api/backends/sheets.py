@@ -39,6 +39,7 @@ from ..modelos import (
     PerfilCliente,
     Producto,
     TipoCliente,
+    TipoDocumento,
     ahora,
 )
 from .base import Backend
@@ -67,7 +68,7 @@ CABECERAS: dict[str, list[str]] = {
         "correo", "ciudad", "placa", "ref_ultimo_pedido", "cupo_credito",
         "consentimiento_aceptado", "oferta_reenvio_habeas",
         "etapa", "esperando_nit", "nit_intentos",
-        "registro_paso", "confirmar_nuevo",
+        "registro_paso", "confirmar_nuevo", "esperando_tipo_documento",
         "kyc_verificado", "kyc_campo_pendiente", "kyc_intentos", "perfil_cargado",
     ],
     "Carritos": [
@@ -89,7 +90,7 @@ CABECERAS: dict[str, list[str]] = {
     # v5 — el backend NO crea estas pestañas; hay que armarlas a mano
     # (misma trampa que Stock_Real). Encabezados exactos:
     "Clientes_Seguridad": [
-        "id_cliente", "nombre", "celular", "nit", "tipo", "estado",
+        "id_cliente", "nombre", "celular", "nit", "tipo_documento", "tipo", "estado",
         "saldo_deuda", "correo", "direccion", "ciudad", "placa",
         "ref_ultimo_pedido", "cupo_credito",
     ],
@@ -600,6 +601,7 @@ class BackendSheets(Backend):
                     nit_intentos=int(_num(r.get("nit_intentos"))),
                     registro_paso=str(r.get("registro_paso", "")).strip(),
                     confirmar_nuevo=_booleano(r.get("confirmar_nuevo")),
+                    esperando_tipo_documento=_booleano(r.get("esperando_tipo_documento")),
                     kyc_verificado=_booleano(r.get("kyc_verificado")),
                     kyc_campo_pendiente=str(r.get("kyc_campo_pendiente", "")).strip(),
                     kyc_intentos=int(_num(r.get("kyc_intentos"))),
@@ -635,6 +637,7 @@ class BackendSheets(Backend):
             "nit_intentos": cliente.nit_intentos,
             "registro_paso": cliente.registro_paso,
             "confirmar_nuevo": "true" if cliente.confirmar_nuevo else "false",
+            "esperando_tipo_documento": "true" if cliente.esperando_tipo_documento else "false",
             "kyc_verificado": "true" if cliente.kyc_verificado else "false",
             "kyc_campo_pendiente": cliente.kyc_campo_pendiente,
             "kyc_intentos": cliente.kyc_intentos,
@@ -812,6 +815,7 @@ class BackendSheets(Backend):
                 continue
             tipo_txt = str(r.get("tipo", "contado")).strip().lower()
             estado_txt = str(r.get("estado", "activo")).strip().lower()
+            tipo_doc_txt = str(r.get("tipo_documento", "cedula")).strip().lower()
             try:
                 tipo = TipoCliente(tipo_txt)
             except ValueError:
@@ -820,12 +824,17 @@ class BackendSheets(Backend):
                 estado = EstadoCliente(estado_txt)
             except ValueError:
                 estado = EstadoCliente.ACTIVO
+            try:
+                tipo_documento = TipoDocumento(tipo_doc_txt)
+            except ValueError:
+                tipo_documento = TipoDocumento.CEDULA
             salida.append(
                 FichaCliente(
                     id_cliente=str(r.get("id_cliente", "")).strip(),
                     nombre=nombre,
                     celular=celular,
                     nit=str(r.get("nit", "")).strip(),
+                    tipo_documento=tipo_documento,
                     tipo=tipo,
                     estado=estado,
                     saldo_deuda=_num(r.get("saldo_deuda")),
@@ -848,6 +857,7 @@ class BackendSheets(Backend):
             "nombre": ficha.nombre,
             "celular": ficha.celular,
             "nit": ficha.nit,
+            "tipo_documento": ficha.tipo_documento.value,
             "tipo": ficha.tipo.value,
             "estado": ficha.estado.value,
             "saldo_deuda": ficha.saldo_deuda,

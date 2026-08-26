@@ -23,6 +23,7 @@ from .modelos import (
     Consentimiento,
     EtapaFlujo,
     FichaCliente,
+    TipoDocumento,
     ahora,
 )
 
@@ -118,6 +119,15 @@ MENSAJE_REINTENTAR_ID = (
     + MENSAJE_PEDIR_ID
 )
 
+# Cédula y NIT son identificadores independientes que pueden compartir el
+# mismo número entre dos clientes distintos (ver TipoDocumento). Solo se
+# muestra cuando ese número realmente coincide con más de una ficha — no en
+# cada identificación.
+MENSAJE_PEDIR_TIPO_DOCUMENTO = (
+    "Encontré más de un cliente registrado con ese número. Para saber cuál es "
+    "usted, ¿ese número es su **cédula** o su **NIT**?"
+)
+
 MENSAJE_REGISTRO_NOMBRE = (
     "No encontré ese número de identificación en nuestra base. Vamos a "
     "crear su perfil, son solo un par de preguntas.\n\n"
@@ -183,6 +193,32 @@ def interpretar_consentimiento(texto: str) -> bool | None:
         return False
     if "acepto" in n or "autorizo" in n:
         return True
+    return None
+
+
+_TIPO_DOC_CEDULA = frozenset({
+    "cedula", "cc", "c c", "cedula de ciudadania", "persona natural", "natural",
+})
+_TIPO_DOC_NIT = frozenset({
+    "nit", "empresa", "compania", "persona juridica", "juridica",
+})
+
+
+def interpretar_tipo_documento(texto: str) -> TipoDocumento | None:
+    """Misma idea de lista fija y determinística que interpretar_consentimiento
+    (nunca adivina): así se puede auditar por qué el bot adoptó una ficha y no
+    otra cuando el número era ambiguo entre cédula y NIT."""
+    n = _normalizar(texto)
+    if not n:
+        return None
+    if n in _TIPO_DOC_NIT or n.startswith("nit"):
+        return TipoDocumento.NIT
+    if n in _TIPO_DOC_CEDULA or n.startswith("cedul") or n == "cc":
+        return TipoDocumento.CEDULA
+    if "nit" in n:
+        return TipoDocumento.NIT
+    if "cedul" in n:
+        return TipoDocumento.CEDULA
     return None
 
 
@@ -399,6 +435,21 @@ def gate_nit(
     su propia ficha, ahí sí se reintenta directo (es un typo de su propio NIT,
     no hay ambigüedad sobre si es nuevo).
     """
+    if cliente.esperando_tipo_documento:
+        tipo_doc = interpretar_tipo_documento(texto_usuario)
+        if tipo_doc is None:
+            return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_TIPO_DOCUMENTO, cliente=cliente)
+        cliente.esperando_tipo_documento = False
+        candidatas = backend.obtener_fichas_por_numero_documento(cliente.nit)
+        ficha = next((f for f in candidatas if f.tipo_documento == tipo_doc), None)
+        if ficha:
+            aplicar_ficha(cliente, ficha)
+            return _resultado_ficha_adoptada(cliente, config)
+        # Ese número no tiene ficha del tipo que dijo: mismo tratamiento que
+        # "número no encontrado" — puede ser typo o cliente nuevo, se pregunta.
+        cliente.confirmar_nuevo = True
+        return ResultadoGate(bloquear=True, texto=MENSAJE_CONFIRMAR_NUEVO, cliente=cliente)
+
     if cliente.confirmar_nuevo:
         decision = interpretar_consentimiento(texto_usuario)
         if decision is True:
@@ -425,7 +476,16 @@ def gate_nit(
     if validar_nit(backend, nit, cliente):
         ficha = resolver_ficha(backend, cliente)
     elif not cliente.id_cliente:
-        ficha = backend.obtener_ficha_por_nit(nit)
+        candidatas = backend.obtener_fichas_por_numero_documento(nit)
+        if len(candidatas) == 1:
+            ficha = candidatas[0]
+        elif len(candidatas) > 1:
+            # El número por sí solo no basta — cédula y NIT son
+            # identificadores independientes que pueden coincidir en dígitos
+            # entre dos clientes distintos. Nunca se adopta a ciegas.
+            cliente.nit = nit
+            cliente.esperando_tipo_documento = True
+            return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_TIPO_DOCUMENTO, cliente=cliente)
 
     if ficha:
         aplicar_ficha(cliente, ficha)

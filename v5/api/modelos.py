@@ -97,6 +97,17 @@ class EstadoCliente(str, Enum):
     BLOQUEADO = "bloqueado"
 
 
+class TipoDocumento(str, Enum):
+    """Cédula y NIT son números independientes: en Colombia el NIT de una
+    persona natural suele ser su propia cédula + dígito de verificación, así
+    que el mismo número de dígitos puede pertenecer a dos clientes distintos
+    (uno registrado por cédula, otro por NIT). El número solo identifica a un
+    cliente junto con este tipo — nunca solo."""
+
+    CEDULA = "cedula"
+    NIT = "nit"
+
+
 class EtapaFlujo(str, Enum):
     """Máquina de estados del cliente (PLAN_V5 §3). Fase 1 cubre 0 y 1."""
 
@@ -115,6 +126,7 @@ class FichaCliente(BaseModel):
     nombre: str = ""
     celular: str = ""
     nit: str = ""
+    tipo_documento: TipoDocumento = TipoDocumento.CEDULA
     tipo: TipoCliente = TipoCliente.CONTADO
     estado: EstadoCliente = EstadoCliente.ACTIVO
     saldo_deuda: float = 0.0
@@ -210,6 +222,11 @@ class Cliente(BaseModel):
     # identifica: se pregunta explícitamente si es cliente nuevo (typo vs.
     # registro real) antes de arrancar el registro o dejarlo reintentar.
     confirmar_nuevo: bool = False
+    # Cédula y NIT pueden compartir el mismo número entre dos clientes
+    # distintos (ver TipoDocumento). Si el número que escribió coincide con
+    # más de una ficha, se pregunta explícitamente cuál de los dos es antes
+    # de adoptar cualquiera — nunca se adivina.
+    esperando_tipo_documento: bool = False
     # Cuando el número de identificación no está en la base: preguntas
     # mínimas para crear el perfil ("nombre" -> "ciudad" -> "correo" -> "").
     registro_paso: str = ""
