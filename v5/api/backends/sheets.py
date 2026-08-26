@@ -77,6 +77,9 @@ CABECERAS: dict[str, list[str]] = {
         "pedido_id", "telefono", "cliente", "canal", "destino", "direccion_entrega",
         "estado", "total", "detalle", "lineas_json", "creado_en",
         "pago_referencia", "pago_validado_en", "factura_numero", "facturado_en",
+        "reserva_expira_en", "total_pagado_confirmado",
+        "dosfa_codigo", "dosfa_expira_en", "dosfa_intentos", "dosfa_verificado",
+        "despachado", "bodega_asignada", "flete",
     ],
     "Envios": [
         "pedido_id", "telefono", "canal", "destino", "estado", "direccion_destino",
@@ -181,6 +184,84 @@ def producto_desde_fila(fila: dict, mapa_alias: dict[str, str]) -> Producto | No
         imagen_url=val("imagen_url"),
         codigo_barras=val("codigo_barras"),
     )
+
+
+def pedido_desde_fila(fila: dict) -> Pedido | None:
+    """Convierte una fila cruda de Pedidos en Pedido. Función pura (sin I/O):
+    es la inversa de `fila_desde_pedido`, y las dos se prueban juntas por
+    round-trip para que un campo nuevo del modelo no pueda quedar sin
+    persistir/leer en silencio (así se coló el bug del código 2FA que siempre
+    daba "incorrecto": el campo se guardaba en memoria pero nunca llegaba a la
+    hoja ni se releía, junto con flete/despachado/reserva/pago parcial)."""
+    pid = str(fila.get("pedido_id", "")).strip()
+    if not pid:
+        return None
+    try:
+        crudas = json.loads(fila.get("lineas_json") or "[]")
+    except json.JSONDecodeError:
+        crudas = []
+    try:
+        estado = EstadoPedido(str(fila.get("estado", "")).strip())
+    except ValueError:
+        estado = EstadoPedido.PENDIENTE_PAGO
+    return Pedido(
+        pedido_id=pid,
+        telefono=str(fila.get("telefono", "")).strip(),
+        cliente=str(fila.get("cliente", "")).strip(),
+        canal=str(fila.get("canal", "telegram")).strip() or "telegram",
+        destino=str(fila.get("destino", "")).strip(),
+        direccion_entrega=str(fila.get("direccion_entrega", "")).strip(),
+        lineas=[LineaPedido(**l) for l in crudas],
+        estado=estado,
+        creado_en=_texto_a_fecha(fila.get("creado_en", "")) or ahora(),
+        pago_referencia=str(fila.get("pago_referencia", "")).strip(),
+        pago_validado_en=_texto_a_fecha(fila.get("pago_validado_en", "")),
+        factura_numero=str(fila.get("factura_numero", "")).strip(),
+        facturado_en=_texto_a_fecha(fila.get("facturado_en", "")),
+        reserva_expira_en=_texto_a_fecha(fila.get("reserva_expira_en", "")),
+        total_pagado_confirmado=_num(fila.get("total_pagado_confirmado", "")),
+        dosfa_codigo=str(fila.get("dosfa_codigo", "")).strip(),
+        dosfa_expira_en=_texto_a_fecha(fila.get("dosfa_expira_en", "")),
+        dosfa_intentos=int(_num(fila.get("dosfa_intentos", ""))),
+        dosfa_verificado=_booleano(fila.get("dosfa_verificado")),
+        despachado=_booleano(fila.get("despachado")),
+        bodega_asignada=str(fila.get("bodega_asignada", "")).strip(),
+        flete=_num(fila.get("flete", "")),
+    )
+
+
+def fila_desde_pedido(pedido: Pedido) -> dict:
+    """Convierte un Pedido en fila para Pedidos. Función pura (sin I/O);
+    inversa de `pedido_desde_fila` (ver su docstring)."""
+    detalle = " | ".join(f"{l.qty}x {l.name}" for l in pedido.lineas)
+    return {
+        "pedido_id": pedido.pedido_id,
+        "telefono": pedido.telefono,
+        "cliente": pedido.cliente,
+        "canal": pedido.canal,
+        "destino": pedido.destino,
+        "direccion_entrega": pedido.direccion_entrega,
+        "estado": pedido.estado.value,
+        "total": pedido.total,
+        "detalle": detalle,
+        "lineas_json": json.dumps(
+            [l.model_dump() for l in pedido.lineas], ensure_ascii=False
+        ),
+        "creado_en": _fecha_a_texto(pedido.creado_en),
+        "pago_referencia": pedido.pago_referencia,
+        "pago_validado_en": _fecha_a_texto(pedido.pago_validado_en),
+        "factura_numero": pedido.factura_numero,
+        "facturado_en": _fecha_a_texto(pedido.facturado_en),
+        "reserva_expira_en": _fecha_a_texto(pedido.reserva_expira_en),
+        "total_pagado_confirmado": pedido.total_pagado_confirmado,
+        "dosfa_codigo": pedido.dosfa_codigo,
+        "dosfa_expira_en": _fecha_a_texto(pedido.dosfa_expira_en),
+        "dosfa_intentos": pedido.dosfa_intentos,
+        "dosfa_verificado": "true" if pedido.dosfa_verificado else "false",
+        "despachado": "true" if pedido.despachado else "false",
+        "bodega_asignada": pedido.bodega_asignada,
+        "flete": pedido.flete,
+    }
 
 
 def _fecha_a_texto(valor: datetime | None) -> str:
@@ -640,60 +721,17 @@ class BackendSheets(Backend):
     def listar_pedidos(self, telefono: str | None = None) -> list[Pedido]:
         salida = []
         for r in self._leer("Pedidos"):
-            pid = str(r.get("pedido_id", "")).strip()
-            if not pid:
+            pedido = pedido_desde_fila(r)
+            if pedido is None:
                 continue
-            if telefono and str(r.get("telefono", "")).strip() != telefono:
+            if telefono and pedido.telefono != telefono:
                 continue
-            try:
-                crudas = json.loads(r.get("lineas_json") or "[]")
-            except json.JSONDecodeError:
-                crudas = []
-            try:
-                estado = EstadoPedido(str(r.get("estado", "")).strip())
-            except ValueError:
-                estado = EstadoPedido.PENDIENTE_PAGO
-            salida.append(
-                Pedido(
-                    pedido_id=pid,
-                    telefono=str(r.get("telefono", "")).strip(),
-                    cliente=str(r.get("cliente", "")).strip(),
-                    canal=str(r.get("canal", "telegram")).strip() or "telegram",
-                    destino=str(r.get("destino", "")).strip(),
-                    direccion_entrega=str(r.get("direccion_entrega", "")).strip(),
-                    lineas=[LineaPedido(**l) for l in crudas],
-                    estado=estado,
-                    creado_en=_texto_a_fecha(r.get("creado_en", "")) or ahora(),
-                    pago_referencia=str(r.get("pago_referencia", "")).strip(),
-                    pago_validado_en=_texto_a_fecha(r.get("pago_validado_en", "")),
-                    factura_numero=str(r.get("factura_numero", "")).strip(),
-                    facturado_en=_texto_a_fecha(r.get("facturado_en", "")),
-                )
-            )
+            salida.append(pedido)
         return sorted(salida, key=lambda p: p.creado_en)
 
     def guardar_pedido(self, pedido: Pedido) -> None:
         registros = self._leer("Pedidos", usar_cache=False)
-        detalle = " | ".join(f"{l.qty}x {l.name}" for l in pedido.lineas)
-        nuevo = {
-            "pedido_id": pedido.pedido_id,
-            "telefono": pedido.telefono,
-            "cliente": pedido.cliente,
-            "canal": pedido.canal,
-            "destino": pedido.destino,
-            "direccion_entrega": pedido.direccion_entrega,
-            "estado": pedido.estado.value,
-            "total": pedido.total,
-            "detalle": detalle,
-            "lineas_json": json.dumps(
-                [l.model_dump() for l in pedido.lineas], ensure_ascii=False
-            ),
-            "creado_en": _fecha_a_texto(pedido.creado_en),
-            "pago_referencia": pedido.pago_referencia,
-            "pago_validado_en": _fecha_a_texto(pedido.pago_validado_en),
-            "factura_numero": pedido.factura_numero,
-            "facturado_en": _fecha_a_texto(pedido.facturado_en),
-        }
+        nuevo = fila_desde_pedido(pedido)
         for r in registros:
             if str(r.get("pedido_id", "")).strip() == pedido.pedido_id:
                 r.update(nuevo)
