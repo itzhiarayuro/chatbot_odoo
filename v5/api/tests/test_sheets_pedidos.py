@@ -93,3 +93,30 @@ def test_pedido_desde_fila_campos_faltantes_usa_defaults_seguros():
     assert minimo.dosfa_verificado is False
     assert minimo.despachado is False
     assert minimo.flete == 0.0
+
+
+# --- Lectura de columnas más allá de Z (regresión KYC en bucle) --------------
+
+def test_columna_a1_pasa_de_z():
+    """El rango de lectura/limpieza se calcula por número de columna, no con un
+    tope fijo 'A:Z'. La pestaña Clientes ya pasa de 26 columnas, así que
+    truncar en Z dejaba sin leer kyc_verificado/kyc_campo_pendiente (col 27+),
+    y el bot repetía la pregunta de seguridad en bucle porque cada turno
+    releía esos campos como vacíos."""
+    from ..backends.sheets import CABECERAS, BackendSheets
+
+    a1 = BackendSheets._columna_a1
+    assert a1(1) == "A"
+    assert a1(26) == "Z"
+    assert a1(27) == "AA"
+    assert a1(30) == "AD"
+    assert a1(52) == "AZ"
+    assert a1(53) == "BA"
+
+    # Ninguna columna gestionada puede caer más allá de lo que el rango cubre:
+    # como ahora el rango se deriva de len(cabecera), esto se cumple por
+    # construcción — pero se deja explícito que Clientes YA supera la Z.
+    assert len(CABECERAS["Clientes"]) > 26
+    # kyc_campo_pendiente, el campo cuyo truncamiento causaba el bucle, debe
+    # existir y estar entre las columnas ahora sí legibles.
+    assert "kyc_campo_pendiente" in CABECERAS["Clientes"]

@@ -352,12 +352,16 @@ class BackendSheets(Backend):
         # vez, comparten la misma conexión y la corrompen ('NoneType' has no
         # attribute 'read' → SIGABRT que tumba el contenedor). El mismo candado
         # de las escrituras serializa toda la I/O de Sheets sobre un solo hilo.
+        # Rango por NOMBRE de pestaña (sin '!A:Z'): trae TODAS las columnas.
+        # Un tope fijo en Z (26) truncaba las columnas 27+ al leer —así se
+        # perdían kyc_verificado/kyc_campo_pendiente y el bot repetía la
+        # pregunta de seguridad en bucle.
         with self._candado:
             respuesta = (
                 self._api()
                 .spreadsheets()
                 .values()
-                .get(spreadsheetId=doc, range=f"{pestana}!A:Z")
+                .get(spreadsheetId=doc, range=pestana)
                 .execute(num_retries=3)
             )
         filas = respuesta.get("values", [])
@@ -382,6 +386,19 @@ class BackendSheets(Backend):
     # quien llama (Odoo) manda todo de una vez o por partes: el full-rewrite
     # de `reemplazar_productos` reescribe la pestaña completa en cada flush.
     _FILAS_POR_LOTE = 5000
+
+    @staticmethod
+    def _columna_a1(n: int) -> str:
+        """Número de columna (1-based) -> letra A1: 1->A, 26->Z, 27->AA, 30->AD.
+        Sin esto, un rango fijo 'A:Z' corta las columnas 27+ — que es como se
+        perdían en silencio kyc_verificado/kyc_campo_pendiente al recargar
+        (la pestaña Clientes ya pasa de 26 columnas), dejando al bot repitiendo
+        la pregunta de seguridad porque nunca releía qué campo había pedido."""
+        letras = ""
+        while n > 0:
+            n, resto = divmod(n - 1, 26)
+            letras = chr(65 + resto) + letras
+        return letras
 
     @staticmethod
     def _lotes_de_escritura(cabecera: list[str], filas: list[list[str]],
@@ -465,10 +482,13 @@ class BackendSheets(Backend):
                     body={"values": valores},
                 ).execute(num_retries=3)
             # Borrar solo las filas que sobran debajo (cuando el catálogo
-            # nuevo es más corto que el anterior).
+            # nuevo es más corto que el anterior). El rango abarca hasta la
+            # última columna real (no un tope fijo en Z), para no dejar basura
+            # en las columnas 27+ de las filas eliminadas.
+            ultima_col = self._columna_a1(len(cabecera))
             api.clear(
                 spreadsheetId=doc,
-                range=f"{pestana}!A{total_filas + 1}:Z",
+                range=f"{pestana}!A{total_filas + 1}:{ultima_col}",
             ).execute(num_retries=3)
         self._cache.pop((doc, pestana), None)
 
