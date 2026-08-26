@@ -56,6 +56,25 @@ def test_interpretar_consentimiento():
     assert interpretar_consentimiento("hola, busco balatas") is None
 
 
+def test_interpretar_consentimiento_coloquial_y_typos():
+    # Bug 2: variantes coloquiales/typos que deben contar como aceptación.
+    for t in ["yes", "ok", "OK!", "sisas", "sisaz", "dale", "listo", "vale",
+              "bueno", "de una", "claro que sí", "sip", "aceto", "acepro",
+              "Sí, acepto el tratamiento", "confirmo"]:
+        assert interpretar_consentimiento(t) is True, t
+
+
+def test_interpretar_consentimiento_no_acepta_ambiguos_ni_rechazos():
+    # Nunca acepta por error: lo ambiguo queda en None (el gate re-pregunta) y
+    # los rechazos, aunque contengan un "sí" adentro, se leen como rechazo.
+    assert interpretar_consentimiento("no gracias") is False
+    assert interpretar_consentimiento("negativo") is False
+    assert interpretar_consentimiento("no estoy de acuerdo") is False
+    assert interpretar_consentimiento("tal vez") is None
+    assert interpretar_consentimiento("qué es eso") is None
+    assert interpretar_consentimiento("") is None
+
+
 def test_sin_consentimiento_no_avanza(backend):
     cliente = Cliente(canal="telegram", chat_id="99")
     r = gate_consentimiento(backend, cliente, "hola, quiero un filtro")

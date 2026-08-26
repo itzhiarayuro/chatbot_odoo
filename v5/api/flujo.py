@@ -133,12 +133,29 @@ MENSAJE_REGISTRO_LISTO = (
     "¿En qué le ayudo hoy?"
 )
 
+# Lista determinística y auditable de aceptación (Habeas Data va a un contrato
+# de alto perfil: se prefiere la certeza de una lista fija sobre la variabilidad
+# de un LLM). Las entradas se comparan contra el texto YA normalizado (sin
+# tildes, minúsculas), así que se escriben normalizadas. NO hace falta incluir
+# frases con "acepto"/"autorizo": esas ya las captura interpretar_consentimiento
+# por subcadena. Aquí van solo los "sí" cortos y coloquiales que no contienen
+# esas palabras. Si algo no calza, el gate NO acepta por error: vuelve a pedir.
 _ACEPTA = frozenset({
-    "acepto", "si", "sí", "ok", "okay", "de acuerdo", "autorizo",
-    "aceptar", "claro", "dale", "listo", "yes", "si acepto", "sí acepto",
+    # afirmaciones base
+    "si", "ok", "okay", "oka", "okey", "de acuerdo", "estoy de acuerdo",
+    "claro", "claro que si", "dale", "dale pues", "listo", "listo pues",
+    "yes", "yep", "yeah", "sip", "sipi",
+    # coloquial colombiano
+    "sisas", "sisaz", "sisa", "vale", "bueno", "obvio", "de una", "de once",
+    "por supuesto", "correcto", "afirmativo", "confirmo", "confirmado",
+    "si senor", "si claro", "si ok", "ok si",
+    # errores de tecleo frecuentes de "acepto" (no empiezan por "acept")
+    "aceto", "acepro", "acpto", "azepto",
 })
 _RECHAZA = frozenset({
     "no acepto", "no", "rechazo", "no autorizo", "no quiero", "nunca",
+    "nel", "negativo", "para nada", "no gracias", "no senor", "jamas",
+    "no deseo", "no estoy de acuerdo",
 })
 
 
