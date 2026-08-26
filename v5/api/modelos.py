@@ -223,10 +223,11 @@ class Cliente(BaseModel):
     # registro real) antes de arrancar el registro o dejarlo reintentar.
     confirmar_nuevo: bool = False
     # Cédula y NIT pueden compartir el mismo número entre dos clientes
-    # distintos (ver TipoDocumento). Si el número que escribió coincide con
-    # más de una ficha, se pregunta explícitamente cuál de los dos es antes
-    # de adoptar cualquiera — nunca se adivina.
+    # distintos (ver TipoDocumento), así que se pregunta ANTES de pedir el
+    # número — no reactivamente — y la respuesta (tipo_documento_declarado)
+    # es lo que permite buscar la ficha sin ambigüedad.
     esperando_tipo_documento: bool = False
+    tipo_documento_declarado: TipoDocumento | None = None
     # Cuando el número de identificación no está en la base: preguntas
     # mínimas para crear el perfil ("nombre" -> "ciudad" -> "correo" -> "").
     registro_paso: str = ""

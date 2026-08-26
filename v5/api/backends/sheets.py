@@ -69,6 +69,7 @@ CABECERAS: dict[str, list[str]] = {
         "consentimiento_aceptado", "oferta_reenvio_habeas",
         "etapa", "esperando_nit", "nit_intentos",
         "registro_paso", "confirmar_nuevo", "esperando_tipo_documento",
+        "tipo_documento_declarado",
         "kyc_verificado", "kyc_campo_pendiente", "kyc_intentos", "perfil_cargado",
     ],
     "Carritos": [
@@ -573,6 +574,13 @@ class BackendSheets(Backend):
                 etapa = EtapaFlujo(etapa_txt) if etapa_txt else EtapaFlujo.CONSENTIMIENTO
             except ValueError:
                 etapa = EtapaFlujo.CONSENTIMIENTO
+            tipo_doc_decl_txt = str(r.get("tipo_documento_declarado", "")).strip().lower()
+            tipo_documento_declarado = None
+            if tipo_doc_decl_txt:
+                try:
+                    tipo_documento_declarado = TipoDocumento(tipo_doc_decl_txt)
+                except ValueError:
+                    tipo_documento_declarado = None
             salida.append(
                 Cliente(
                     telefono=str(r.get("telefono", "")).strip(),
@@ -602,6 +610,7 @@ class BackendSheets(Backend):
                     registro_paso=str(r.get("registro_paso", "")).strip(),
                     confirmar_nuevo=_booleano(r.get("confirmar_nuevo")),
                     esperando_tipo_documento=_booleano(r.get("esperando_tipo_documento")),
+                    tipo_documento_declarado=tipo_documento_declarado,
                     kyc_verificado=_booleano(r.get("kyc_verificado")),
                     kyc_campo_pendiente=str(r.get("kyc_campo_pendiente", "")).strip(),
                     kyc_intentos=int(_num(r.get("kyc_intentos"))),
@@ -638,6 +647,9 @@ class BackendSheets(Backend):
             "registro_paso": cliente.registro_paso,
             "confirmar_nuevo": "true" if cliente.confirmar_nuevo else "false",
             "esperando_tipo_documento": "true" if cliente.esperando_tipo_documento else "false",
+            "tipo_documento_declarado": (
+                cliente.tipo_documento_declarado.value if cliente.tipo_documento_declarado else ""
+            ),
             "kyc_verificado": "true" if cliente.kyc_verificado else "false",
             "kyc_campo_pendiente": cliente.kyc_campo_pendiente,
             "kyc_intentos": cliente.kyc_intentos,

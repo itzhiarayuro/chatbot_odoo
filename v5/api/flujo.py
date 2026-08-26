@@ -71,8 +71,8 @@ def _mensaje_rechazo_final(telefono: str) -> str:
 # bloqueo por cartera (eso sí hay que decírselo para que sepa qué hacer).
 
 MENSAJE_PEDIR_ID = (
-    "Perfecto. Para continuar, indíqueme su número de identificación "
-    "(cédula o NIT, **sin dígito de verificación**), ejemplo: 900123456.\n\n"
+    "Ahora indíqueme su número, **sin dígito de verificación**, "
+    "ejemplo: 900123456.\n\n"
     "Con eso reviso su cuenta."
 )
 
@@ -119,13 +119,13 @@ MENSAJE_REINTENTAR_ID = (
     + MENSAJE_PEDIR_ID
 )
 
-# Cédula y NIT son identificadores independientes que pueden compartir el
-# mismo número entre dos clientes distintos (ver TipoDocumento). Solo se
-# muestra cuando ese número realmente coincide con más de una ficha — no en
-# cada identificación.
+# Se pregunta ANTES de pedir el número (no reactivamente): cédula y NIT son
+# identificadores independientes que pueden compartir el mismo número entre
+# dos clientes distintos (ver TipoDocumento), así que saber el tipo de
+# antemano es lo que permite buscar la ficha sin ambigüedad.
 MENSAJE_PEDIR_TIPO_DOCUMENTO = (
-    "Encontré más de un cliente registrado con ese número. Para saber cuál es "
-    "usted, ¿ese número es su **cédula** o su **NIT**?"
+    "Antes de continuar, indíqueme: ¿va a identificarse con **cédula** o con "
+    "**NIT**?"
 )
 
 MENSAJE_REGISTRO_NOMBRE = (
@@ -368,24 +368,42 @@ def validar_nit(backend: Backend, nit: str, cliente: Cliente) -> bool:
 def gate_identificacion(
     backend: Backend, cliente: Cliente, texto_usuario: str, config: Config | None = None
 ) -> ResultadoGate:
-    """Segundo filtro: pide el número de identificación (cédula/NIT). No se
-    pregunta crédito/contado — eso lo resuelve la ficha internamente, una vez
-    se valida el NIT en `gate_nit` (bandera `esperando_nit`)."""
+    """Segundo filtro: pide la identificación. Si el teléfono YA resolvió una
+    ficha (`identificar` la cargó — producción/WhatsApp), no hay ambigüedad
+    de cédula/NIT que resolver: se pide el número directo, para reconfirmar
+    contra esa misma ficha. Si no, se pregunta primero el tipo de documento
+    (cédula/NIT) y luego el número — el tipo ANTES del número, no
+    reactivamente, porque el mismo número puede pertenecer a la cédula de un
+    cliente y al NIT de otro (ver TipoDocumento): sabiéndolo de antemano, la
+    búsqueda en `gate_nit` nunca es ambigua. No se pregunta crédito/contado —
+    eso lo resuelve la ficha internamente, una vez se valida el número en
+    `gate_nit` (bandera `esperando_nit`)."""
     if cliente.etapa in (EtapaFlujo.ASESORIA, EtapaFlujo.KYC, EtapaFlujo.REGISTRO):
         return ResultadoGate(bloquear=False, cliente=cliente)
+
+    if cliente.esperando_tipo_documento:
+        tipo_doc = interpretar_tipo_documento(texto_usuario)
+        if tipo_doc is None:
+            return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_TIPO_DOCUMENTO, cliente=cliente)
+        cliente.esperando_tipo_documento = False
+        cliente.tipo_documento_declarado = tipo_doc
+        cliente.esperando_nit = True
+        return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_ID, cliente=cliente)
 
     if cliente.esperando_nit:
         # Le toca el turno a gate_nit, no se vuelve a pedir la identificación.
         return ResultadoGate(bloquear=False, cliente=cliente)
 
-    # Primera vez en etapa TIPO (viene de IDENTIFICACION): pedir el número de
-    # identificación y pasar el turno a gate_nit de una vez — no hay pregunta
-    # intermedia de crédito/contado.
+    # Primera vez en etapa TIPO (viene de IDENTIFICACION).
     if cliente.etapa != EtapaFlujo.TIPO:
         cliente.etapa = EtapaFlujo.TIPO
-        cliente.tipo = None  # limpiar tipo de ficha; se resuelve al validar el NIT
-        cliente.esperando_nit = True
-        return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_ID, cliente=cliente)
+        cliente.tipo = None  # limpiar tipo de ficha; se resuelve al validar el número
+        if cliente.id_cliente:
+            # Ya lo identificó el teléfono: no hay ambigüedad que resolver.
+            cliente.esperando_nit = True
+            return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_ID, cliente=cliente)
+        cliente.esperando_tipo_documento = True
+        return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_TIPO_DOCUMENTO, cliente=cliente)
 
     # Caso edge: cliente ya identificado por teléfono con tipo conocido y
     # gate_identificacion llamado sin pasar por la pregunta (p.ej. recarga de
@@ -435,21 +453,6 @@ def gate_nit(
     su propia ficha, ahí sí se reintenta directo (es un typo de su propio NIT,
     no hay ambigüedad sobre si es nuevo).
     """
-    if cliente.esperando_tipo_documento:
-        tipo_doc = interpretar_tipo_documento(texto_usuario)
-        if tipo_doc is None:
-            return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_TIPO_DOCUMENTO, cliente=cliente)
-        cliente.esperando_tipo_documento = False
-        candidatas = backend.obtener_fichas_por_numero_documento(cliente.nit)
-        ficha = next((f for f in candidatas if f.tipo_documento == tipo_doc), None)
-        if ficha:
-            aplicar_ficha(cliente, ficha)
-            return _resultado_ficha_adoptada(cliente, config)
-        # Ese número no tiene ficha del tipo que dijo: mismo tratamiento que
-        # "número no encontrado" — puede ser typo o cliente nuevo, se pregunta.
-        cliente.confirmar_nuevo = True
-        return ResultadoGate(bloquear=True, texto=MENSAJE_CONFIRMAR_NUEVO, cliente=cliente)
-
     if cliente.confirmar_nuevo:
         decision = interpretar_consentimiento(texto_usuario)
         if decision is True:
@@ -476,16 +479,10 @@ def gate_nit(
     if validar_nit(backend, nit, cliente):
         ficha = resolver_ficha(backend, cliente)
     elif not cliente.id_cliente:
-        candidatas = backend.obtener_fichas_por_numero_documento(nit)
-        if len(candidatas) == 1:
-            ficha = candidatas[0]
-        elif len(candidatas) > 1:
-            # El número por sí solo no basta — cédula y NIT son
-            # identificadores independientes que pueden coincidir en dígitos
-            # entre dos clientes distintos. Nunca se adopta a ciegas.
-            cliente.nit = nit
-            cliente.esperando_tipo_documento = True
-            return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_TIPO_DOCUMENTO, cliente=cliente)
+        # El tipo ya se preguntó en gate_identificacion (esperando_nit solo se
+        # activa después de declararlo) — la búsqueda con ambos datos nunca es
+        # ambigua, a diferencia de buscar solo por número.
+        ficha = backend.obtener_ficha_por_numero_y_tipo(nit, cliente.tipo_documento_declarado)
 
     if ficha:
         aplicar_ficha(cliente, ficha)

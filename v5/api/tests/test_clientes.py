@@ -336,7 +336,9 @@ def test_gate_nit_adopta_ficha_por_nit_desde_numero_no_identificado(backend):
     identificar(backend, cliente)  # sin ficha por teléfono: sigue anónimo
     assert cliente.id_cliente == ""
 
-    gate_identificacion(backend, cliente, "hola")  # entra a TIPO, pide identificación
+    gate_identificacion(backend, cliente, "hola")  # entra a TIPO, pregunta tipo de documento
+    assert cliente.esperando_tipo_documento is True
+    gate_identificacion(backend, cliente, "nit")  # declara y ahora sí pide el número
     assert cliente.esperando_nit is True
 
     # NIT de CLI-000001 (Carlos Mendoza, crédito activo, cupo 5.000.000)
@@ -390,6 +392,8 @@ def test_gate_nit_no_encontrado_pregunta_si_es_nuevo(backend):
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
     gate_identificacion(backend, cliente, "hola")
+    assert cliente.esperando_tipo_documento is True
+    gate_identificacion(backend, cliente, "cedula")
     assert cliente.esperando_nit is True
 
     r = gate_nit(backend, cliente, "1234567890")
@@ -404,6 +408,7 @@ def test_gate_nit_confirma_nuevo_arranca_registro(backend):
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
     gate_identificacion(backend, cliente, "hola")
+    gate_identificacion(backend, cliente, "cedula")
     gate_nit(backend, cliente, "1234567890")
     assert cliente.confirmar_nuevo is True
 
@@ -422,6 +427,7 @@ def test_gate_nit_no_es_nuevo_deja_reintentar(backend):
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
     gate_identificacion(backend, cliente, "hola")
+    gate_identificacion(backend, cliente, "nit")
     gate_nit(backend, cliente, "1234567890")
     assert cliente.confirmar_nuevo is True
 
@@ -432,7 +438,7 @@ def test_gate_nit_no_es_nuevo_deja_reintentar(backend):
     assert cliente.etapa.value != "REGISTRO"
     assert cliente.esperando_nit is True  # sigue esperando el número correcto
 
-    # Ahora sí acierta el número real de un cliente sembrado.
+    # Ahora sí acierta el número real de un cliente sembrado (NIT de Carlos).
     r2 = gate_nit(backend, cliente, "900123456")
     assert not r2.bloquear
     assert cliente.id_cliente == "CLI-000001"
@@ -445,6 +451,7 @@ def test_gate_registro_flujo_completo(backend):
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
     gate_identificacion(backend, cliente, "hola")
+    gate_identificacion(backend, cliente, "cedula")
     gate_nit(backend, cliente, "9998887770")  # no está en la base
     gate_nit(backend, cliente, "Sí")  # confirma que es cliente nuevo → registro
     assert cliente.etapa.value == "REGISTRO"
@@ -498,10 +505,46 @@ def test_interpretar_tipo_documento():
     assert interpretar_tipo_documento("") is None
 
 
-def test_gate_nit_colision_pregunta_tipo_documento_y_desambigua(backend):
+def test_gate_identificacion_pregunta_tipo_documento_antes_del_numero(backend):
+    """Cuando el teléfono no identifica al cliente (Telegram, demo), se
+    pregunta cédula/NIT ANTES de pedir el número — no reactivamente."""
+    cliente = Cliente(canal="telegram", chat_id="500", telefono="3009991111")
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)  # sin ficha por teléfono: sigue anónimo
+    assert cliente.id_cliente == ""
+
+    r = gate_identificacion(backend, cliente, "hola")
+    assert r.bloquear
+    assert r.texto == MENSAJE_PEDIR_TIPO_DOCUMENTO
+    assert cliente.esperando_tipo_documento is True
+    assert cliente.esperando_nit is False  # todavía no toca pedir el número
+
+    r2 = gate_identificacion(backend, cliente, "cedula")
+    assert r2.bloquear
+    assert r2.texto == MENSAJE_PEDIR_ID
+    assert cliente.esperando_tipo_documento is False
+    assert cliente.esperando_nit is True
+    assert cliente.tipo_documento_declarado == TipoDocumento.CEDULA
+
+
+def test_gate_identificacion_respuesta_ambigua_repregunta_tipo_documento(backend):
+    cliente = Cliente(canal="telegram", chat_id="501", telefono="3009992222")
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)
+    gate_identificacion(backend, cliente, "hola")
+
+    r = gate_identificacion(backend, cliente, "no sé")
+    assert r.bloquear
+    assert r.texto == MENSAJE_PEDIR_TIPO_DOCUMENTO
+    assert cliente.esperando_tipo_documento is True  # sigue esperando, no se rinde
+    assert cliente.esperando_nit is False
+
+
+def test_gate_nit_colision_adopta_la_ficha_del_tipo_declarado(backend):
     """Un número que, por coincidencia de dígitos, es la cédula de un cliente
-    Y el NIT de otro — el bot no puede adivinar cuál es, así que pregunta el
-    tipo de documento antes de adoptar cualquiera de las dos fichas."""
+    Y el NIT de otro — como el tipo ya se declaró ANTES de pedir el número
+    (gate_identificacion), la búsqueda nunca es ambigua: cada tipo adopta
+    exactamente su propia ficha."""
     numero = "111222333"
     backend.guardar_ficha(FichaCliente(
         nombre="Persona Natural Demo", celular="3111112222",
@@ -514,81 +557,26 @@ def test_gate_nit_colision_pregunta_tipo_documento_y_desambigua(backend):
         tipo=TipoCliente.CREDITO, cupo_credito=10_000_000,
     ))
 
-    cliente = Cliente(canal="telegram", chat_id="500", telefono="3009991111")
-    gate_consentimiento(backend, cliente, "Acepto")
-    identificar(backend, cliente)  # sin ficha por teléfono: sigue anónimo
-    gate_identificacion(backend, cliente, "hola")
-
-    r = gate_nit(backend, cliente, numero)
-    assert r.bloquear
-    assert r.texto == MENSAJE_PEDIR_TIPO_DOCUMENTO
-    assert cliente.esperando_tipo_documento is True
-    assert cliente.id_cliente == ""  # todavía no adoptó ninguna
-
-    # Responde que es su cédula: debe adoptar a la persona natural, no la empresa.
-    r2 = gate_nit(backend, cliente, "cedula")
-    assert not r2.bloquear
-    assert cliente.esperando_tipo_documento is False
-    assert cliente.nombre == "Persona Natural Demo"
-    assert cliente.tipo == TipoCliente.CONTADO
-
-
-def test_gate_nit_colision_responde_nit_adopta_la_otra_ficha(backend):
-    numero = "444555666"
-    backend.guardar_ficha(FichaCliente(
-        nombre="Otra Persona Natural", celular="3111114444",
-        nit=numero, tipo_documento=TipoDocumento.CEDULA, tipo=TipoCliente.CONTADO,
-    ))
-    backend.guardar_ficha(FichaCliente(
-        nombre="Otra Empresa SAS", celular="3111115555",
-        nit=numero, tipo_documento=TipoDocumento.NIT,
-        tipo=TipoCliente.CREDITO, cupo_credito=7_000_000,
-    ))
-    cliente = Cliente(canal="telegram", chat_id="501", telefono="3009992222")
-    gate_consentimiento(backend, cliente, "Acepto")
-    identificar(backend, cliente)
-    gate_identificacion(backend, cliente, "hola")
-    gate_nit(backend, cliente, numero)
-
-    r = gate_nit(backend, cliente, "es el NIT")
-    assert not r.bloquear
-    assert cliente.nombre == "Otra Empresa SAS"
-    assert cliente.tipo == TipoCliente.CREDITO
-    assert cliente.cupo_credito == 7_000_000
-
-
-def test_gate_nit_colision_respuesta_ambigua_repregunta(backend):
-    numero = "777888999"
-    backend.guardar_ficha(FichaCliente(
-        nombre="A", celular="3111116666", nit=numero, tipo_documento=TipoDocumento.CEDULA,
-    ))
-    backend.guardar_ficha(FichaCliente(
-        nombre="B", celular="3111117777", nit=numero, tipo_documento=TipoDocumento.NIT,
-    ))
     cliente = Cliente(canal="telegram", chat_id="502", telefono="3009993333")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
     gate_identificacion(backend, cliente, "hola")
-    gate_nit(backend, cliente, numero)
+    gate_identificacion(backend, cliente, "cedula")
 
-    r = gate_nit(backend, cliente, "no sé")
-    assert r.bloquear
-    assert r.texto == MENSAJE_PEDIR_TIPO_DOCUMENTO
-    assert cliente.esperando_tipo_documento is True  # sigue esperando, no se rinde
-    assert cliente.id_cliente == ""
-
-
-def test_numero_unico_no_pregunta_tipo_documento(backend):
-    """Caso normal (sin colisión): sigue adoptando directo, sin fricción
-    extra — la pregunta de tipo de documento solo aparece cuando de verdad
-    hace falta para desempatar."""
-    cliente = Cliente(canal="telegram", chat_id="503", telefono="3009994444")
-    gate_consentimiento(backend, cliente, "Acepto")
-    identificar(backend, cliente)
-    gate_identificacion(backend, cliente, "hola")
-
-    r = gate_nit(backend, cliente, "900123456")  # único, de CLI-000001
+    r = gate_nit(backend, cliente, numero)
     assert not r.bloquear
-    assert r.texto == MENSAJE_IDENTIFICACION_OK
-    assert cliente.esperando_tipo_documento is False
-    assert cliente.id_cliente == "CLI-000001"
+    assert cliente.nombre == "Persona Natural Demo"
+    assert cliente.tipo == TipoCliente.CONTADO
+
+    # Mismo número, pero declarando NIT esta vez: adopta la otra ficha.
+    otro = Cliente(canal="telegram", chat_id="503", telefono="3009994444")
+    gate_consentimiento(backend, otro, "Acepto")
+    identificar(backend, otro)
+    gate_identificacion(backend, otro, "hola")
+    gate_identificacion(backend, otro, "es el NIT")
+
+    r2 = gate_nit(backend, otro, numero)
+    assert not r2.bloquear
+    assert otro.nombre == "Empresa Demo SAS"
+    assert otro.tipo == TipoCliente.CREDITO
+    assert otro.cupo_credito == 10_000_000

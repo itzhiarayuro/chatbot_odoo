@@ -20,6 +20,7 @@ from ..modelos import (
     Pedido,
     PerfilCliente,
     Producto,
+    TipoDocumento,
 )
 
 
@@ -101,8 +102,8 @@ class Backend(ABC):
         Devuelve la PRIMERA coincidencia — úsalo solo cuando ya se sabe que hay
         como mucho una (p.ej. validando el propio NIT ya cargado). Para buscar
         por un número suelto, sin saber aún de cuál cliente es, usa
-        `obtener_fichas_por_numero_documento`: el mismo número puede
-        pertenecer a la cédula de un cliente y al NIT de otro."""
+        `obtener_ficha_por_numero_y_tipo`: el mismo número puede pertenecer a
+        la cédula de un cliente y al NIT de otro."""
         objetivo = re.sub(r"\D", "", nit or "")
         if not objetivo:
             return None
@@ -111,19 +112,25 @@ class Backend(ABC):
                 return f
         return None
 
-    def obtener_fichas_por_numero_documento(self, numero: str) -> list[FichaCliente]:
-        """Todas las fichas cuyo número de documento coincide (dígitos, sin
-        verificación) — cédula o NIT indistintamente. Cédula y NIT son
-        identificadores independientes (en Colombia el NIT de una persona
-        natural suele ser su propia cédula + dígito de verificación), así que
-        el mismo número puede legítimamente pertenecer a dos clientes
-        distintos: uno registrado por cédula, otro por NIT. Cuando esta lista
-        trae más de un resultado, hace falta el tipo de documento para saber
-        cuál es — nunca se debe adoptar el primero a ciegas."""
+    def obtener_ficha_por_numero_y_tipo(
+        self, numero: str, tipo: TipoDocumento | None
+    ) -> FichaCliente | None:
+        """Ficha cuyo número Y tipo de documento coinciden exactamente.
+        Cédula y NIT son identificadores independientes (en Colombia el NIT
+        de una persona natural suele ser su propia cédula + dígito de
+        verificación), así que el mismo número puede legítimamente pertenecer
+        a dos clientes distintos — uno registrado por cédula, otro por NIT.
+        Por eso el bot pregunta el tipo ANTES de pedir el número: con los dos
+        datos, la búsqueda nunca es ambigua."""
+        if tipo is None:
+            return None
         objetivo = re.sub(r"\D", "", numero or "")
         if not objetivo:
-            return []
-        return [f for f in self.listar_fichas() if re.sub(r"\D", "", f.nit) == objetivo]
+            return None
+        for f in self.listar_fichas():
+            if re.sub(r"\D", "", f.nit) == objetivo and f.tipo_documento == tipo:
+                return f
+        return None
 
     def obtener_ficha_por_nombre(self, nombre: str) -> FichaCliente | None:
         from difflib import SequenceMatcher
