@@ -184,6 +184,10 @@ class ItemStock(BaseModel):
     barcode: Any = False
     categ_id: Any = False
     product_tag_ids: Any = []
+    # Odoo (plan gratuito) manda la marca ya resuelta como texto plano en este
+    # campo — ej. "GTI, IDEAL". Reemplaza a product_tag_ids, que llegaba como
+    # ids pelados ([5, 20]) que la API no podía traducir a nombre.
+    x_marca_texto: Any = ""
 
 
 class EntradaStockSync(BaseModel):
@@ -919,7 +923,11 @@ async def stock_sync(
         async with _buffer_lock:
             for item in entrantes:
                 previo = existentes.get(item.default_code) or _stock_pendiente.get(item.default_code)
-                marca = _texto_relacion(item.product_tag_ids) or (previo.marca if previo else "")
+                marca = (
+                    _texto_o_vacio(item.x_marca_texto)
+                    or _texto_relacion(item.product_tag_ids)
+                    or (previo.marca if previo else "")
+                )
                 categoria = _texto_relacion(item.categ_id) or (previo.categoria if previo else "")
                 codigo_barras = _texto_o_vacio(item.barcode) or (previo.codigo_barras if previo else "")
                 # Odoo (plan gratuito) no tiene modelo ni año: se infieren del

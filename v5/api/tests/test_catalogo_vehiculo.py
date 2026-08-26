@@ -4,7 +4,7 @@ especial por cliente en el catálogo."""
 from ..backends.memoria import BackendMemoria
 from ..herramientas.catalogo import EntradaConsultarStock, _consultar_stock, buscar
 from ..herramientas.registro import Contexto
-from ..modelos import Cliente
+from ..modelos import Cliente, Producto
 
 
 # --- filtro por vehículo en buscar() -----------------------------------------
@@ -93,3 +93,71 @@ def test_filtrar_por_modelo_via_herramienta(config):
     salida = _consultar_stock(EntradaConsultarStock(modelo="Versa"), ctx)
     assert "BAL-NV-01" in salida and "BAL-NV-02" in salida
     assert "Spark" not in salida
+
+
+# --- Bug 1: sustitución por marca propia (GTI) y no cross-vehículo -----------
+
+
+def test_sustituye_por_linea_propia_gti_cuando_no_hay_stock(config):
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        # El exacto está AGOTADO (stock_real=0) y "GTI" en el nombre NO cuenta.
+        Producto(
+            default_code="BAT-AVEO-01",
+            name="BATERIA AVEO EMOTION/GTI/FIVE/OPTRA 34I-1000",
+            list_price=200000, stock_real=0, modelo="Aveo", categoria="Baterias",
+            anio_desde=2008, anio_hasta=2015,
+        ),
+        # Línea propia real: prefijo de referencia GTI, mismo vehículo (campo
+        # modelo), con stock. Su referencia no comparte texto con la consulta:
+        # solo aparece por la vía de sustitución por prefijo, no por match.
+        Producto(
+            default_code="GTI04-068", name="BATERIA LINEA PROPIA 34AH",
+            list_price=150000, stock_real=10, modelo="Aveo", categoria="Baterias",
+            anio_desde=2008, anio_hasta=2015,
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    # El mayorista pide el producto específico que ya conoce (por su referencia);
+    # está agotado, así que se sustituye por la línea propia del mismo vehículo.
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="BAT-AVEO-01", modelo="Aveo", anio=2012), ctx
+    )
+    assert "línea propia" in salida
+    assert "GTI04-068" in salida
+    assert "BAT-AVEO-01" not in salida  # el exacto agotado no se muestra
+
+
+def test_no_ofrece_otro_vehiculo_y_pide_otro_modelo(config):
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="BAT-AVEO-01", name="BATERIA AVEO", list_price=200000,
+            stock_real=0, modelo="Aveo", categoria="Baterias",
+        ),
+        # Batería de OTRO carro, con stock: no debe colarse como "lo más parecido".
+        Producto(
+            default_code="BAT-SPARK-01", name="BATERIA SPARK", list_price=180000,
+            stock_real=10, modelo="Spark", categoria="Baterias",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="bateria", modelo="Aveo", anio=2012), ctx
+    )
+    assert "SPARK" not in salida.upper()
+    assert "otro modelo o año" in salida
+
+
+def test_buscar_no_cae_a_cross_vehiculo_con_vehiculo_dado():
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="BAT-SPARK-01", name="BATERIA SPARK", stock_real=10,
+            modelo="Spark", categoria="Baterias",
+        ),
+    ])
+    # Pido batería de Aveo (no existe): sin fallback a la Spark por texto.
+    resultados, exacto = buscar(backend, "bateria", modelo="Aveo")
+    assert resultados == []
+    assert exacto is False

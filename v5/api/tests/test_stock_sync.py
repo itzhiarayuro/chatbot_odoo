@@ -155,3 +155,39 @@ def test_stock_sync_no_borra_marca_existente_si_odoo_manda_vacio():
     assert p.codigo_barras == "7701234567890"
     assert p.stock_real == 123  # esto sí se actualizó
     assert p.list_price == 39500.0
+
+
+def test_stock_sync_lee_x_marca_texto():
+    # Odoo (plan gratuito) ahora manda la marca ya resuelta como texto plano en
+    # x_marca_texto y dejó de mandar product_tag_ids (ids pelados que la API no
+    # sabía traducir). Debe entrar tal cual, sin depender de product_tag_ids.
+    client, _backend = _cliente_de_prueba()
+    payload = {
+        "default_code": "GTI04-068+",
+        "name": "EJE HOMOCINETICO CAPTIVA 2012",
+        "list_price": 180000.0,
+        "qty_available": 8.0,
+        "x_marca_texto": "GTI, IDEAL",
+    }
+    r = client.post("/stock/sync", json=payload)
+    assert r.status_code == 200
+
+    p = main_module._stock_pendiente["GTI04-068+"]
+    assert p.marca == "GTI, IDEAL"
+
+
+def test_stock_sync_x_marca_texto_tiene_prioridad_sobre_tag_ids():
+    # Si por transición llegaran ambos, gana el texto ya resuelto.
+    client, _backend = _cliente_de_prueba()
+    payload = {
+        "default_code": "06I011493",
+        "name": "TENSOR PICANTO 2015",
+        "qty_available": 5.0,
+        "x_marca_texto": "GTI",
+        "product_tag_ids": [5, 20],
+    }
+    r = client.post("/stock/sync", json=payload)
+    assert r.status_code == 200
+
+    p = main_module._stock_pendiente["06I011493"]
+    assert p.marca == "GTI"

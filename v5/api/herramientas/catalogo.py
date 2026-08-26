@@ -22,6 +22,12 @@ from .registro import Contexto, Herramienta
 UMBRAL = 0.34
 MAX_RESULTADOS = 5
 
+# Línea propia del negocio: se identifica SOLO por el prefijo de la referencia
+# (default_code), nunca por el texto del nombre — ahí "GTI" puede ser una
+# versión del vehículo (ej. "BATERIA AVEO EMOTION/GTI/FIVE/OPTRA") y no nuestra
+# marca. Se usa para sustituir cuando el producto exacto no tiene stock.
+PREFIJO_MARCA_PROPIA = "GTI"
+
 # Palabras que no aportan nada al match y solo ensucian el puntaje.
 VACIAS = {
     "de", "del", "la", "el", "los", "las", "un", "una", "para", "por", "con",
@@ -170,11 +176,32 @@ def buscar(backend: Backend, consulta: str,
     puntuados = [(puntuar(consulta, p), p) for p in candidatos]
     filtrados = [(s, p) for s, p in puntuados if s >= UMBRAL]
     exacto = bool(filtrados)
-    # Sin coincidencias claras se devuelve lo mejor que haya, no el catálogo entero.
-    if not filtrados:
+    # El fallback "lo más parecido" es cortesía SOLO en búsqueda por texto sin
+    # vehículo. Si el cliente ya dio su carro (modelo/año), no se le ofrece algo
+    # de otro vehículo: o está lo suyo, o arriba se resuelve con la línea propia
+    # (GTI) o se le pide otro modelo/año. Ese cross-model era el bug reportado.
+    hay_vehiculo = bool(normalizar(modelo)) or bool(anio)
+    if not filtrados and not hay_vehiculo:
         filtrados = sorted(puntuados, key=lambda x: x[0], reverse=True)[:3]
     filtrados.sort(key=lambda x: (-x[0], -x[1].disponible))
     return [p for _, p in filtrados[:limite]], exacto
+
+
+def buscar_marca_propia(
+    backend: Backend, *, modelo: str = "", categoria: str = "",
+    anio: int = 0, limite: int = MAX_RESULTADOS,
+) -> list[Producto]:
+    """Existencias de la línea propia (default_code que empieza por el prefijo
+    de marca propia) para el mismo vehículo. Sustituto cuando el producto exacto
+    que pidió el cliente no tiene stock. Solo por PREFIJO de referencia — el
+    'GTI' que aparezca en el nombre del producto no cuenta."""
+    prefijo = normalizar(PREFIJO_MARCA_PROPIA)
+    candidatos = [
+        p for p in productos_disponibles(backend)
+        if normalizar(p.default_code).startswith(prefijo) and p.disponible > 0
+    ]
+    candidatos = _filtrar_por_vehiculo(candidatos, "", modelo, categoria, anio)
+    return candidatos[:limite]
 
 
 def buscar_uno(backend: Backend, referencia: str) -> Producto | None:
@@ -233,7 +260,28 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
     # simplemente no aparece — no se dice "AGOTADO" con el dato de que sí
     # existe la referencia pero en 0.
     encontrados = [p for p in encontrados if p.disponible > 0]
+
+    # Sustitución por línea propia (Bug 1): si el cliente ya dio su vehículo y no
+    # hay stock del producto exacto, se ofrece SOLO el equivalente de marca
+    # propia (GTI) para ese mismo modelo/año — nunca algo de otro carro.
+    hay_vehiculo = bool(entrada.modelo) or bool(entrada.anio)
+    sustituto = False
+    if not encontrados and hay_vehiculo:
+        encontrados = buscar_marca_propia(
+            ctx.backend, modelo=entrada.modelo,
+            categoria=entrada.categoria, anio=entrada.anio,
+        )
+        sustituto = bool(encontrados)
+
     if not encontrados:
+        if hay_vehiculo:
+            veh = " ".join(
+                t for t in (entrada.modelo, str(entrada.anio) if entrada.anio else "") if t
+            )
+            return (
+                f"No tengo esa pieza para {veh} en este momento, ni en nuestra "
+                "línea propia. ¿Quieres que revise otro modelo o año?"
+            )
         return "No hay existencias de eso ahora mismo."
 
     moneda = ctx.config.moneda
@@ -250,6 +298,15 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
         if p.imagen_url:
             linea += f" — foto: {p.imagen_url}"
         lineas.append(linea)
+
+    # Sustituto de marca propia: hay que decirlo claro, no presentarlo como el
+    # producto exacto que pidió el cliente.
+    if sustituto:
+        cabeza = (
+            "No tengo el que pediste exacto, pero de nuestra línea propia, para "
+            "ese mismo vehículo, tengo:\n"
+        )
+        return cabeza + "\n".join(lineas)
 
     # Cuando no hubo match real, avisar al modelo para que no lo presente como
     # si fuera justo lo que pidió el cliente.
