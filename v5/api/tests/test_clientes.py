@@ -479,6 +479,46 @@ def test_gate_registro_flujo_completo(backend):
     assert cliente.kyc_verificado is True
 
 
+def test_registro_no_se_corrompe_si_nombre_coincide_con_ficha_ajena(backend):
+    """Cada turno real (main.py) llama a `identificar` antes de cualquier
+    gate. Si durante el registro el cliente escribe un nombre que hace match
+    por substring con una ficha YA cargada (ver obtener_ficha_por_nombre,
+    p.ej. "Carlos" coincide con "Carlos Mendoza"), `identificar` no debe
+    pisarle la identidad a mitad de registro — si no, el bot queda repitiendo
+    la misma pregunta (la ficha ajena vuelve a aplicarse en cada turno y
+    nunca hay id_cliente propio con el que avanzar)."""
+    cliente = Cliente(canal="telegram", chat_id="410", telefono="3001116666")
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)
+    gate_identificacion(backend, cliente, "hola")
+    gate_identificacion(backend, cliente, "cedula")
+    gate_nit(backend, cliente, "9998887771")  # no está en la base
+    gate_nit(backend, cliente, "Sí")
+    assert cliente.etapa.value == "REGISTRO"
+
+    # "Carlos" coincide por substring con "Carlos Mendoza" (CLI-000001, ya
+    # cargado en FICHAS_SEMILLA) — antes del fix, el siguiente `identificar`
+    # adoptaba esa ficha ajena a mitad de registro.
+    r = gate_registro(backend, cliente, "Carlos")
+    assert r.texto == MENSAJE_REGISTRO_CIUDAD
+    cliente = identificar(backend, cliente)  # simula el siguiente turno real
+    assert cliente.id_cliente == ""  # sigue sin ficha propia, no adoptó la de Carlos
+    assert cliente.telefono == "3001116666"  # no se lo reemplazó el celular de Carlos
+
+    r2 = gate_registro(backend, cliente, "Medellín")
+    assert r2.bloquear
+    assert r2.texto == MENSAJE_REGISTRO_CORREO  # avanzó, no repitió la ciudad
+    assert cliente.ciudad == "Medellín"
+    assert cliente.registro_paso == "correo"
+
+    cliente = identificar(backend, cliente)  # otro turno más, sigue sin corromperse
+    r3 = gate_registro(backend, cliente, "carlos@ejemplo.com")
+    assert not r3.bloquear
+    assert r3.texto == MENSAJE_REGISTRO_LISTO
+    assert cliente.nombre == "Carlos"  # su propio nombre, no "Carlos Mendoza"
+    assert cliente.id_cliente != "CLI-000001"
+
+
 def test_gate_registro_no_ejecuta_fuera_de_etapa_registro(backend):
     cliente = Cliente(canal="telegram", chat_id="402", telefono="3105551001")
     gate_consentimiento(backend, cliente, "Acepto")

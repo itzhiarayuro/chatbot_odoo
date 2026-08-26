@@ -643,7 +643,13 @@ def identificar(backend: Backend, cliente: Cliente) -> Cliente:
     if not ficha:
         return cliente
 
-    ya_avanzo = cliente.id_cliente and cliente.etapa not in (
+    # Basado en ETAPA, no en id_cliente: un cliente autoregistrándose (nunca
+    # tuvo ficha) pasa por TIPO/REGISTRO sin id_cliente hasta el último paso
+    # (correo). Si esto se atara a id_cliente, cada turno de esos —p.ej. al
+    # escribir su propio nombre— podría volver a hacer match (hasta por
+    # substring, ver obtener_ficha_por_nombre) contra una ficha AJENA ya
+    # cargada y pisarle sus datos con los de otra persona a mitad de registro.
+    ya_avanzo = cliente.etapa not in (
         EtapaFlujo.CONSENTIMIENTO, EtapaFlujo.IDENTIFICACION,
     )
     if not ya_avanzo:
