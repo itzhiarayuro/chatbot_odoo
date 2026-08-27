@@ -266,6 +266,178 @@ def fila_desde_pedido(pedido: Pedido) -> dict:
     }
 
 
+def cliente_desde_fila(fila: dict) -> Cliente:
+    """Convierte una fila cruda de Clientes en Cliente. Función pura (sin
+    I/O): inversa de `fila_desde_cliente`, probadas juntas por round-trip —
+    misma idea que `pedido_desde_fila`/`fila_desde_pedido` (ver su
+    docstring). Esta pestaña además es la que se quedó sin memoria en el
+    bucle de KYC: el campo sí se escribía, pero el rango de LECTURA (antes
+    fijo en 'A:Z') no alcanzaba a traer las columnas 27+ una vez que
+    Clientes superó las 26. El round-trip no sustituye esa prueba —cubre
+    otra clase de bug (campo que se queda fuera del mapeo, no del rango de
+    lectura)— pero entre las dos, un campo nuevo que se agregue al modelo
+    Cliente no puede quedar sin persistir/leer en silencio dos veces."""
+    tipo_txt = str(fila.get("tipo", "")).strip().lower()
+    tipo = None
+    if tipo_txt:
+        try:
+            tipo = TipoCliente(tipo_txt)
+        except ValueError:
+            tipo = None
+    estado_txt = str(fila.get("estado_cliente", "activo")).strip().lower()
+    try:
+        estado = EstadoCliente(estado_txt)
+    except ValueError:
+        estado = EstadoCliente.ACTIVO
+    etapa_txt = str(fila.get("etapa", "")).strip().upper()
+    try:
+        etapa = EtapaFlujo(etapa_txt) if etapa_txt else EtapaFlujo.CONSENTIMIENTO
+    except ValueError:
+        etapa = EtapaFlujo.CONSENTIMIENTO
+    tipo_doc_decl_txt = str(fila.get("tipo_documento_declarado", "")).strip().lower()
+    tipo_documento_declarado = None
+    if tipo_doc_decl_txt:
+        try:
+            tipo_documento_declarado = TipoDocumento(tipo_doc_decl_txt)
+        except ValueError:
+            tipo_documento_declarado = None
+    return Cliente(
+        telefono=str(fila.get("telefono", "")).strip(),
+        chat_id=str(fila.get("chat_id", "")).strip(),
+        nombre=str(fila.get("nombre", "")).strip(),
+        canal=str(fila.get("canal", "telegram")).strip() or "telegram",
+        direccion=str(fila.get("direccion", "")).strip(),
+        creado_en=_texto_a_fecha(fila.get("creado_en", "")),
+        ultimo_contacto=_texto_a_fecha(fila.get("ultimo_contacto", "")),
+        id_cliente=str(fila.get("id_cliente", "")).strip(),
+        nit=str(fila.get("nit", "")).strip(),
+        tipo=tipo,
+        estado_cliente=estado,
+        saldo_deuda=_num(fila.get("saldo_deuda")),
+        correo=str(fila.get("correo", "")).strip(),
+        ciudad=str(fila.get("ciudad", "")).strip(),
+        placa=str(fila.get("placa", "")).strip(),
+        ref_ultimo_pedido=str(fila.get("ref_ultimo_pedido", "")).strip(),
+        cupo_credito=_num(fila.get("cupo_credito")),
+        consentimiento_aceptado=_booleano(fila.get("consentimiento_aceptado")),
+        oferta_reenvio_habeas=_booleano(fila.get("oferta_reenvio_habeas")),
+        etapa=etapa,
+        esperando_nit=_booleano(fila.get("esperando_nit")),
+        nit_intentos=int(_num(fila.get("nit_intentos"))),
+        registro_paso=str(fila.get("registro_paso", "")).strip(),
+        confirmar_nuevo=_booleano(fila.get("confirmar_nuevo")),
+        esperando_tipo_documento=_booleano(fila.get("esperando_tipo_documento")),
+        tipo_documento_declarado=tipo_documento_declarado,
+        kyc_verificado=_booleano(fila.get("kyc_verificado")),
+        kyc_campo_pendiente=str(fila.get("kyc_campo_pendiente", "")).strip(),
+        kyc_intentos=int(_num(fila.get("kyc_intentos"))),
+        perfil_cargado=_booleano(fila.get("perfil_cargado")),
+    )
+
+
+def fila_desde_cliente(cliente: Cliente) -> dict:
+    """Convierte un Cliente en fila para Clientes. Función pura (sin I/O);
+    inversa de `cliente_desde_fila` (ver su docstring)."""
+    return {
+        "telefono": cliente.telefono,
+        "chat_id": cliente.chat_id,
+        "nombre": cliente.nombre,
+        "canal": cliente.canal,
+        "direccion": cliente.direccion,
+        "creado_en": _fecha_a_texto(cliente.creado_en or ahora()),
+        "ultimo_contacto": _fecha_a_texto(cliente.ultimo_contacto or ahora()),
+        "id_cliente": cliente.id_cliente,
+        "nit": cliente.nit,
+        "tipo": cliente.tipo.value if cliente.tipo else "",
+        "estado_cliente": cliente.estado_cliente.value,
+        "saldo_deuda": cliente.saldo_deuda,
+        "correo": cliente.correo,
+        "ciudad": cliente.ciudad,
+        "placa": cliente.placa,
+        "ref_ultimo_pedido": cliente.ref_ultimo_pedido,
+        "cupo_credito": cliente.cupo_credito,
+        "consentimiento_aceptado": "true" if cliente.consentimiento_aceptado else "false",
+        "oferta_reenvio_habeas": "true" if cliente.oferta_reenvio_habeas else "false",
+        "etapa": cliente.etapa.value,
+        "esperando_nit": "true" if cliente.esperando_nit else "false",
+        "nit_intentos": cliente.nit_intentos,
+        "registro_paso": cliente.registro_paso,
+        "confirmar_nuevo": "true" if cliente.confirmar_nuevo else "false",
+        "esperando_tipo_documento": "true" if cliente.esperando_tipo_documento else "false",
+        "tipo_documento_declarado": (
+            cliente.tipo_documento_declarado.value if cliente.tipo_documento_declarado else ""
+        ),
+        "kyc_verificado": "true" if cliente.kyc_verificado else "false",
+        "kyc_campo_pendiente": cliente.kyc_campo_pendiente,
+        "kyc_intentos": cliente.kyc_intentos,
+        "perfil_cargado": "true" if cliente.perfil_cargado else "false",
+    }
+
+
+def ficha_desde_fila(fila: dict) -> FichaCliente | None:
+    """Convierte una fila cruda de Clientes_Seguridad en FichaCliente, o
+    None si la fila está vacía (sin celular ni nombre). Función pura (sin
+    I/O): inversa de `fila_desde_ficha`, probadas juntas por round-trip —
+    misma idea que `pedido_desde_fila`/`fila_desde_pedido` (ver su
+    docstring)."""
+    celular = str(fila.get("celular", "")).strip()
+    nombre = str(fila.get("nombre", "")).strip()
+    if not celular and not nombre:
+        return None
+    tipo_txt = str(fila.get("tipo", "contado")).strip().lower()
+    estado_txt = str(fila.get("estado", "activo")).strip().lower()
+    tipo_doc_txt = str(fila.get("tipo_documento", "cedula")).strip().lower()
+    try:
+        tipo = TipoCliente(tipo_txt)
+    except ValueError:
+        tipo = TipoCliente.CONTADO
+    try:
+        estado = EstadoCliente(estado_txt)
+    except ValueError:
+        estado = EstadoCliente.ACTIVO
+    try:
+        tipo_documento = TipoDocumento(tipo_doc_txt)
+    except ValueError:
+        tipo_documento = TipoDocumento.CEDULA
+    return FichaCliente(
+        id_cliente=str(fila.get("id_cliente", "")).strip(),
+        nombre=nombre,
+        celular=celular,
+        nit=str(fila.get("nit", "")).strip(),
+        tipo_documento=tipo_documento,
+        tipo=tipo,
+        estado=estado,
+        saldo_deuda=_num(fila.get("saldo_deuda")),
+        correo=str(fila.get("correo", "")).strip(),
+        direccion=str(fila.get("direccion", "")).strip(),
+        ciudad=str(fila.get("ciudad", "")).strip(),
+        placa=str(fila.get("placa", "")).strip(),
+        ref_ultimo_pedido=str(fila.get("ref_ultimo_pedido", "")).strip(),
+        cupo_credito=_num(fila.get("cupo_credito")),
+    )
+
+
+def fila_desde_ficha(ficha: FichaCliente) -> dict:
+    """Convierte una FichaCliente en fila para Clientes_Seguridad. Función
+    pura (sin I/O); inversa de `ficha_desde_fila` (ver su docstring)."""
+    return {
+        "id_cliente": ficha.id_cliente,
+        "nombre": ficha.nombre,
+        "celular": ficha.celular,
+        "nit": ficha.nit,
+        "tipo_documento": ficha.tipo_documento.value,
+        "tipo": ficha.tipo.value,
+        "estado": ficha.estado.value,
+        "saldo_deuda": ficha.saldo_deuda,
+        "correo": ficha.correo,
+        "direccion": ficha.direccion,
+        "ciudad": ficha.ciudad,
+        "placa": ficha.placa,
+        "ref_ultimo_pedido": ficha.ref_ultimo_pedido,
+        "cupo_credito": ficha.cupo_credito,
+    }
+
+
 def _fecha_a_texto(valor: datetime | None) -> str:
     return valor.isoformat() if valor else ""
 
@@ -570,111 +742,11 @@ class BackendSheets(Backend):
 
     # --- clientes -------------------------------------------------------------
     def listar_clientes(self) -> list[Cliente]:
-        salida = []
-        for r in self._leer("Clientes"):
-            # "" no es lo mismo que "contado": es la bandera transitoria de
-            # gate_tipo ("todavía no respondió crédito/contado"). Colapsarla a
-            # CONTADO haría que, al recargar desde Sheets, se saltara la
-            # pregunta — por eso el vacío/valor inválido se mapea a None, no a
-            # un tipo por defecto.
-            tipo_txt = str(r.get("tipo", "")).strip().lower()
-            tipo = None
-            if tipo_txt:
-                try:
-                    tipo = TipoCliente(tipo_txt)
-                except ValueError:
-                    tipo = None
-            estado_txt = str(r.get("estado_cliente", "activo")).strip().lower()
-            try:
-                estado = EstadoCliente(estado_txt)
-            except ValueError:
-                estado = EstadoCliente.ACTIVO
-            etapa_txt = str(r.get("etapa", "")).strip().upper()
-            try:
-                etapa = EtapaFlujo(etapa_txt) if etapa_txt else EtapaFlujo.CONSENTIMIENTO
-            except ValueError:
-                etapa = EtapaFlujo.CONSENTIMIENTO
-            tipo_doc_decl_txt = str(r.get("tipo_documento_declarado", "")).strip().lower()
-            tipo_documento_declarado = None
-            if tipo_doc_decl_txt:
-                try:
-                    tipo_documento_declarado = TipoDocumento(tipo_doc_decl_txt)
-                except ValueError:
-                    tipo_documento_declarado = None
-            salida.append(
-                Cliente(
-                    telefono=str(r.get("telefono", "")).strip(),
-                    chat_id=str(r.get("chat_id", "")).strip(),
-                    nombre=str(r.get("nombre", "")).strip(),
-                    canal=str(r.get("canal", "telegram")).strip() or "telegram",
-                    direccion=str(r.get("direccion", "")).strip(),
-                    creado_en=_texto_a_fecha(r.get("creado_en", "")),
-                    ultimo_contacto=_texto_a_fecha(r.get("ultimo_contacto", "")),
-                    # --- estado v5 (persistido para que la máquina de estados
-                    # sobreviva entre turnos) ---
-                    id_cliente=str(r.get("id_cliente", "")).strip(),
-                    nit=str(r.get("nit", "")).strip(),
-                    tipo=tipo,
-                    estado_cliente=estado,
-                    saldo_deuda=_num(r.get("saldo_deuda")),
-                    correo=str(r.get("correo", "")).strip(),
-                    ciudad=str(r.get("ciudad", "")).strip(),
-                    placa=str(r.get("placa", "")).strip(),
-                    ref_ultimo_pedido=str(r.get("ref_ultimo_pedido", "")).strip(),
-                    cupo_credito=_num(r.get("cupo_credito")),
-                    consentimiento_aceptado=_booleano(r.get("consentimiento_aceptado")),
-                    oferta_reenvio_habeas=_booleano(r.get("oferta_reenvio_habeas")),
-                    etapa=etapa,
-                    esperando_nit=_booleano(r.get("esperando_nit")),
-                    nit_intentos=int(_num(r.get("nit_intentos"))),
-                    registro_paso=str(r.get("registro_paso", "")).strip(),
-                    confirmar_nuevo=_booleano(r.get("confirmar_nuevo")),
-                    esperando_tipo_documento=_booleano(r.get("esperando_tipo_documento")),
-                    tipo_documento_declarado=tipo_documento_declarado,
-                    kyc_verificado=_booleano(r.get("kyc_verificado")),
-                    kyc_campo_pendiente=str(r.get("kyc_campo_pendiente", "")).strip(),
-                    kyc_intentos=int(_num(r.get("kyc_intentos"))),
-                    perfil_cargado=_booleano(r.get("perfil_cargado")),
-                )
-            )
-        return salida
+        return [cliente_desde_fila(r) for r in self._leer("Clientes")]
 
     def guardar_cliente(self, cliente: Cliente) -> None:
         registros = self._leer("Clientes", usar_cache=False)
-        nuevo = {
-            "telefono": cliente.telefono,
-            "chat_id": cliente.chat_id,
-            "nombre": cliente.nombre,
-            "canal": cliente.canal,
-            "direccion": cliente.direccion,
-            "creado_en": _fecha_a_texto(cliente.creado_en or ahora()),
-            "ultimo_contacto": _fecha_a_texto(cliente.ultimo_contacto or ahora()),
-            "id_cliente": cliente.id_cliente,
-            "nit": cliente.nit,
-            "tipo": cliente.tipo.value if cliente.tipo else "",
-            "estado_cliente": cliente.estado_cliente.value,
-            "saldo_deuda": cliente.saldo_deuda,
-            "correo": cliente.correo,
-            "ciudad": cliente.ciudad,
-            "placa": cliente.placa,
-            "ref_ultimo_pedido": cliente.ref_ultimo_pedido,
-            "cupo_credito": cliente.cupo_credito,
-            "consentimiento_aceptado": "true" if cliente.consentimiento_aceptado else "false",
-            "oferta_reenvio_habeas": "true" if cliente.oferta_reenvio_habeas else "false",
-            "etapa": cliente.etapa.value,
-            "esperando_nit": "true" if cliente.esperando_nit else "false",
-            "nit_intentos": cliente.nit_intentos,
-            "registro_paso": cliente.registro_paso,
-            "confirmar_nuevo": "true" if cliente.confirmar_nuevo else "false",
-            "esperando_tipo_documento": "true" if cliente.esperando_tipo_documento else "false",
-            "tipo_documento_declarado": (
-                cliente.tipo_documento_declarado.value if cliente.tipo_documento_declarado else ""
-            ),
-            "kyc_verificado": "true" if cliente.kyc_verificado else "false",
-            "kyc_campo_pendiente": cliente.kyc_campo_pendiente,
-            "kyc_intentos": cliente.kyc_intentos,
-            "perfil_cargado": "true" if cliente.perfil_cargado else "false",
-        }
+        nuevo = fila_desde_cliente(cliente)
         for r in registros:
             mismo_tel = cliente.telefono and str(r.get("telefono", "")).strip() == cliente.telefono
             # Match por chat_id+canal SIEMPRE, no solo cuando cliente.telefono
@@ -834,72 +906,18 @@ class BackendSheets(Backend):
 
     # --- fichas / consentimiento / perfil (v5) --------------------------------
     def listar_fichas(self) -> list[FichaCliente]:
-        salida = []
         try:
             filas = self._leer("Clientes_Seguridad")
         except Exception:
             log.warning("Pestaña Clientes_Seguridad no disponible")
             return []
-        for r in filas:
-            celular = str(r.get("celular", "")).strip()
-            nombre = str(r.get("nombre", "")).strip()
-            if not celular and not nombre:
-                continue
-            tipo_txt = str(r.get("tipo", "contado")).strip().lower()
-            estado_txt = str(r.get("estado", "activo")).strip().lower()
-            tipo_doc_txt = str(r.get("tipo_documento", "cedula")).strip().lower()
-            try:
-                tipo = TipoCliente(tipo_txt)
-            except ValueError:
-                tipo = TipoCliente.CONTADO
-            try:
-                estado = EstadoCliente(estado_txt)
-            except ValueError:
-                estado = EstadoCliente.ACTIVO
-            try:
-                tipo_documento = TipoDocumento(tipo_doc_txt)
-            except ValueError:
-                tipo_documento = TipoDocumento.CEDULA
-            salida.append(
-                FichaCliente(
-                    id_cliente=str(r.get("id_cliente", "")).strip(),
-                    nombre=nombre,
-                    celular=celular,
-                    nit=str(r.get("nit", "")).strip(),
-                    tipo_documento=tipo_documento,
-                    tipo=tipo,
-                    estado=estado,
-                    saldo_deuda=_num(r.get("saldo_deuda")),
-                    correo=str(r.get("correo", "")).strip(),
-                    direccion=str(r.get("direccion", "")).strip(),
-                    ciudad=str(r.get("ciudad", "")).strip(),
-                    placa=str(r.get("placa", "")).strip(),
-                    ref_ultimo_pedido=str(r.get("ref_ultimo_pedido", "")).strip(),
-                    cupo_credito=_num(r.get("cupo_credito")),
-                )
-            )
-        return salida
+        return [f for r in filas if (f := ficha_desde_fila(r)) is not None]
 
     def guardar_ficha(self, ficha: FichaCliente) -> None:
         if not ficha.id_cliente:
             ficha.id_cliente = self.siguiente_id_cliente()
         registros = self._leer("Clientes_Seguridad", usar_cache=False)
-        nuevo = {
-            "id_cliente": ficha.id_cliente,
-            "nombre": ficha.nombre,
-            "celular": ficha.celular,
-            "nit": ficha.nit,
-            "tipo_documento": ficha.tipo_documento.value,
-            "tipo": ficha.tipo.value,
-            "estado": ficha.estado.value,
-            "saldo_deuda": ficha.saldo_deuda,
-            "correo": ficha.correo,
-            "direccion": ficha.direccion,
-            "ciudad": ficha.ciudad,
-            "placa": ficha.placa,
-            "ref_ultimo_pedido": ficha.ref_ultimo_pedido,
-            "cupo_credito": ficha.cupo_credito,
-        }
+        nuevo = fila_desde_ficha(ficha)
         for r in registros:
             if str(r.get("id_cliente", "")).strip() == ficha.id_cliente:
                 r.update(nuevo)

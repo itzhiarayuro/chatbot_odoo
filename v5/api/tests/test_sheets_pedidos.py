@@ -17,7 +17,7 @@ con un cliente esperando su código de verificación.
 
 from datetime import timedelta
 
-from ..backends.sheets import fila_desde_pedido, pedido_desde_fila
+from ..backends.sheets import CABECERAS, fila_desde_pedido, pedido_desde_fila
 from ..modelos import EstadoPedido, LineaPedido, Pedido, ahora
 
 
@@ -120,3 +120,13 @@ def test_columna_a1_pasa_de_z():
     # kyc_campo_pendiente, el campo cuyo truncamiento causaba el bucle, debe
     # existir y estar entre las columnas ahora sí legibles.
     assert "kyc_campo_pendiente" in CABECERAS["Clientes"]
+
+
+def test_todas_las_claves_de_fila_desde_pedido_estan_en_cabeceras():
+    # Misma protección que test_sheets_clientes.py: una clave presente en
+    # fila_desde_pedido pero ausente de CABECERAS["Pedidos"] se descarta en
+    # silencio al escribir (_escribir_todo itera solo sobre CABECERAS) — así
+    # se coló originalmente el bug de 2FA que motivó este archivo.
+    claves = set(fila_desde_pedido(_pedido_completo()).keys())
+    faltantes = claves - set(CABECERAS["Pedidos"])
+    assert not faltantes, f"columnas que _escribir_todo descartaría en silencio: {faltantes}"
