@@ -576,7 +576,13 @@ def _campos_kyc_disponibles(cliente: Cliente) -> dict[str, str]:
         "placa": cliente.placa,
         "ref_ultimo_pedido": cliente.ref_ultimo_pedido,
     }
-    return {k: v for k, v in crudos.items() if (v or "").strip()}
+    # Además de vacío, se descartan valores de relleno de 1-2 caracteres
+    # (p.ej. placa="0" cuando en realidad nunca se cargó una placa real): la
+    # comparación por substring (`esperado in dado`, más abajo) volvía a
+    # cualquiera de esos casi cualquier mensaje que contuviera ese carácter
+    # — un mensaje con "2010" en el texto ya "contiene" un "0" y pasaba la
+    # pregunta de seguridad sin verificar nada.
+    return {k: v for k, v in crudos.items() if len((v or "").strip()) >= 3}
 
 
 def gate_kyc(backend: Backend, cliente: Cliente, texto_usuario: str) -> ResultadoGate:

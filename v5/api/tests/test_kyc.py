@@ -1,7 +1,7 @@
 """Fase 3: preguntas de seguridad (KYC)."""
 
 from ..flujo import MENSAJE_KYC_FALLIDO, gate_kyc, identificar
-from ..modelos import Cliente, EtapaFlujo
+from ..modelos import Cliente, EtapaFlujo, FichaCliente, TipoCliente
 
 
 def _cliente_carlos_en_asesoria(backend) -> Cliente:
@@ -65,3 +65,30 @@ def test_kyc_ya_verificado_no_vuelve_a_preguntar(backend):
     cliente.kyc_verificado = True
     r = gate_kyc(backend, cliente, "cualquier cosa")
     assert not r.bloquear
+
+
+def test_kyc_descarta_valores_de_relleno_como_placa_cero(backend):
+    """Una ficha con placa='0' (nunca se cargó una placa real, quedó ese
+    relleno) no debe usarse como pregunta de seguridad: la comparación por
+    substring (`esperado in dado`) haría que CUALQUIER mensaje con un '0' en
+    algún lado —p.ej. un año como '2010'— la "acertara" sin verificar nada."""
+    backend.guardar_ficha(FichaCliente(
+        nombre="Cliente Placa Vacia", celular="3200000099",
+        nit="777000111", tipo=TipoCliente.CONTADO,
+        ciudad="Cali", placa="0",
+    ))
+    cliente = Cliente(telefono="3200000099", canal="telegram", chat_id="88")
+    cliente.consentimiento_aceptado = True
+    cliente = identificar(backend, cliente)
+    cliente.etapa = EtapaFlujo.ASESORIA
+
+    r = gate_kyc(backend, cliente, "hola")
+    assert r.bloquear
+    # Con placa='0' descartada, el único campo real disponible es ciudad.
+    assert cliente.kyc_campo_pendiente == "ciudad"
+
+    # Un mensaje que NO es la ciudad, pero que sí contiene un "0" (como
+    # cualquier año), no debe pasar la verificación.
+    r2 = gate_kyc(backend, cliente, "necesito una pieza para mi carro modelo 2010")
+    assert r2.bloquear
+    assert not cliente.kyc_verificado
