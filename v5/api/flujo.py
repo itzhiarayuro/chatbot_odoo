@@ -114,11 +114,6 @@ MENSAJE_CONFIRMAR_NUEVO = (
     "¿Es usted cliente nuevo? Responda *Sí* o *No*."
 )
 
-MENSAJE_REINTENTAR_ID = (
-    "Entendido, verifique el número e inténtelo de nuevo.\n\n"
-    + MENSAJE_PEDIR_ID
-)
-
 # Se pregunta ANTES de pedir el número (no reactivamente): cédula y NIT son
 # identificadores independientes que pueden compartir el mismo número entre
 # dos clientes distintos (ver TipoDocumento), así que saber el tipo de
@@ -464,8 +459,15 @@ def gate_nit(
             return ResultadoGate(bloquear=True, texto=MENSAJE_REGISTRO_NOMBRE, cliente=cliente)
         if decision is False:
             cliente.confirmar_nuevo = False
-            # esperando_nit sigue True: el siguiente turno vuelve a validar.
-            return ResultadoGate(bloquear=True, texto=MENSAJE_REINTENTAR_ID, cliente=cliente)
+            # No basta con dejarlo reintentar el NÚMERO: si lo que estaba mal
+            # era el TIPO declarado antes (dijo NIT y era cédula, o al revés),
+            # reintentar el mismo número con el mismo tipo equivocado nunca
+            # iba a encontrar la ficha — quedaba atrapado en el error para
+            # siempre. Se reinicia también la pregunta de tipo de documento.
+            cliente.esperando_nit = False
+            cliente.tipo_documento_declarado = None
+            cliente.esperando_tipo_documento = True
+            return ResultadoGate(bloquear=True, texto=MENSAJE_PEDIR_TIPO_DOCUMENTO, cliente=cliente)
         return ResultadoGate(bloquear=True, texto=MENSAJE_CONFIRMAR_NUEVO, cliente=cliente)
 
     if not cliente.esperando_nit:

@@ -12,7 +12,6 @@ from ..flujo import (
     MENSAJE_NIT_INCORRECTO,
     MENSAJE_PEDIR_ID,
     MENSAJE_PEDIR_TIPO_DOCUMENTO,
-    MENSAJE_REINTENTAR_ID,
     MENSAJE_REGISTRO_CIUDAD,
     MENSAJE_REGISTRO_CORREO,
     MENSAJE_REGISTRO_LISTO,
@@ -421,8 +420,11 @@ def test_gate_nit_confirma_nuevo_arranca_registro(backend):
 
 
 def test_gate_nit_no_es_nuevo_deja_reintentar(backend):
-    """Si dice que NO es cliente nuevo, se le deja reintentar el número (era
-    un typo) en vez de forzarlo a un registro que no le corresponde."""
+    """Si dice que NO es cliente nuevo, se le deja reintentar (era un typo)
+    en vez de forzarlo a un registro que no le corresponde — y se reinicia
+    también la pregunta de tipo de documento, no solo el número: si el typo
+    fue el tipo (dijo NIT y era cédula), reintentar el mismo número con el
+    mismo tipo equivocado nunca iba a encontrar la ficha."""
     cliente = Cliente(canal="telegram", chat_id="404", telefono="3001115555")
     gate_consentimiento(backend, cliente, "Acepto")
     identificar(backend, cliente)
@@ -433,15 +435,19 @@ def test_gate_nit_no_es_nuevo_deja_reintentar(backend):
 
     r = gate_nit(backend, cliente, "No")
     assert r.bloquear
-    assert r.texto == MENSAJE_REINTENTAR_ID
+    assert r.texto == MENSAJE_PEDIR_TIPO_DOCUMENTO
     assert cliente.confirmar_nuevo is False
     assert cliente.etapa.value != "REGISTRO"
-    assert cliente.esperando_nit is True  # sigue esperando el número correcto
+    assert cliente.esperando_nit is False
+    assert cliente.esperando_tipo_documento is True
+    assert cliente.tipo_documento_declarado is None
 
-    # Ahora sí acierta el número real de un cliente sembrado (NIT de Carlos).
-    r2 = gate_nit(backend, cliente, "900123456")
+    # Esta vez declara el tipo correcto (era cédula, no NIT) y sí acierta el
+    # número real de un cliente sembrado por cédula.
+    gate_identificacion(backend, cliente, "cedula")
+    r2 = gate_nit(backend, cliente, "521234567")
     assert not r2.bloquear
-    assert cliente.id_cliente == "CLI-000001"
+    assert cliente.id_cliente != ""
 
 
 def test_gate_registro_flujo_completo(backend):
