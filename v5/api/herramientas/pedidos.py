@@ -19,7 +19,15 @@ from datetime import timedelta
 from ..documentos import comprobante_pedido, cotizacion
 from ..flujo import MENSAJE_CUPO_INSUFICIENTE
 from ..logistica.bodegas import obtener_bodega, resolver_bodega
-from ..modelos import EstadoPedido, LineaPedido, Mensaje, Pedido, TipoCliente, ahora
+from ..modelos import (
+    ESTADOS_QUE_RESERVAN,
+    EstadoPedido,
+    LineaPedido,
+    Mensaje,
+    Pedido,
+    TipoCliente,
+    ahora,
+)
 from ..pagos.wompi import generar_link
 from ..precios import calcular_flete, precio_para
 from ..seguridad.otp import enviar_codigo, expira_en, generar_codigo
@@ -108,6 +116,29 @@ def _lineas_desde(ctx: Contexto, items: list[ItemPedido]) -> tuple[list[LineaPed
     return lineas, ""
 
 
+def _mismas_lineas(a: list[LineaPedido], b: list[LineaPedido]) -> bool:
+    """True si dos listas de líneas piden exactamente las mismas referencias
+    y cantidades (el orden no importa). Función pura, sin I/O."""
+    return {(l.default_code, l.qty) for l in a} == {(l.default_code, l.qty) for l in b}
+
+
+def _pedido_duplicado(ctx: Contexto, lineas: list[LineaPedido]) -> Pedido | None:
+    """Pedido YA existente del mismo cliente, todavía comprometiendo stock
+    (ESTADOS_QUE_RESERVAN), con exactamente las mismas líneas.
+
+    Existe porque un "sí" de confirmación repetido —por ejemplo, tras un
+    fallo transitorio de la IA que le hizo perder el hilo, o al responder
+    "sí" a "¿le envío la factura?" confundiéndolo con confirmar el pedido de
+    nuevo— podía volver a llamar registrar_pedido para lo mismo. Sin este
+    candado, cada confirmación de más crea un Pedido nuevo Y reserva el
+    stock otra vez: un cliente real terminó con 4 pedidos idénticos pendientes
+    de pago, reservando 4 veces el inventario real de una sola compra."""
+    for p in ctx.backend.listar_pedidos(ctx.telefono):
+        if p.estado in ESTADOS_QUE_RESERVAN and _mismas_lineas(p.lineas, lineas):
+            return p
+    return None
+
+
 def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
     falta = ctx.exige_telefono()
     if falta:
@@ -116,6 +147,17 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
     lineas, problema = _lineas_desde(ctx, entrada.items)
     if problema:
         return problema
+
+    duplicado = _pedido_duplicado(ctx, lineas)
+    if duplicado:
+        return (
+            f"Ya existe el pedido {duplicado.pedido_id} con exactamente estas mismas "
+            f"referencias y cantidades, pendiente de pago ({ctx.config.moneda}"
+            f"{duplicado.total:g}). No se creó uno nuevo — no hace falta volver a llamar "
+            "a registrar_pedido para esto. Dile al cliente que ya está registrado y, si "
+            "todavía no ha pagado, recuérdale cómo hacerlo; si preguntaba otra cosa "
+            "(como que le reenvíes la factura), respóndele eso en vez de repetir el registro."
+        )
 
     config = ctx.config
     numero = ctx.backend.siguiente_consecutivo(
