@@ -431,6 +431,17 @@ async def admin_pedidos(telefono: str = "",
 # ---------------------------------------------------------------------------
 
 
+def _avisos_del_turno(contexto: Contexto, resultado: "ResultadoAgente") -> list[Mensaje]:
+    """Junta los mensajes extra (PDFs, avisos al vendedor) de las dos formas
+    en que una herramienta los puede producir en un turno: mutando
+    `contexto.avisos` directamente, o devolviéndolos en la tupla que
+    `Agente._ejecutar` acumula en `resultado.adjuntos` (como hace
+    registrar_pedido con el comprobante). Función pura, para poder probar
+    que ninguno de los dos orígenes se pierde sin tener que levantar el
+    agente/LLM completo."""
+    return contexto.avisos + resultado.adjuntos
+
+
 @app.post("/chat", response_model=SalidaChat, tags=["chat"])
 async def chat(
     body: EntradaChat,
@@ -523,9 +534,12 @@ async def chat(
     tocar_perfil(backend, cliente)
 
     # Avisos de herramientas (PDFs, notificaciones al vendedor) que salieron
-    # de la ejecución de este turno.
-    if contexto.avisos and _notificador:
-        await _notificador.enviar_todos(contexto.avisos)
+    # de la ejecución de este turno — ver _avisos_del_turno: antes solo se
+    # enviaba contexto.avisos, así que el comprobante en PDF de cada pedido
+    # (con el precio y el detalle) nunca le llegaba de verdad al cliente.
+    avisos = _avisos_del_turno(contexto, resultado)
+    if avisos and _notificador:
+        await _notificador.enviar_todos(avisos)
 
     # Si vino una foto y hay pedido pendiente, procesarla como comprobante.
     # PERO: con PAGO=wompi la verdad del pago es el webhook firmado del banco,
