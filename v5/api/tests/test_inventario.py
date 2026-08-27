@@ -31,3 +31,25 @@ def test_inferir_vehiculo_combinado():
     modelo, desde, hasta = inferir_vehiculo("AMORTIGUADOR TUCSON 2010-2015")
     assert modelo == "TUCSON"
     assert (desde, hasta) == (2010, 2015)
+
+
+def test_infiere_modelos_multimarca():
+    """El catálogo real es multimarca (bug reportado: 'Chevrolet Aveo' nunca
+    encontraba nada porque MODELOS_VEHICULO solo tenía Hyundai/Kia — dos
+    tercios del catálogo quedaban sin modelo inferido, ver
+    /admin/modelos-candidatos). Nombres reales tal como aparecen en Odoo."""
+    assert inferir_modelo("AMORTIGUADOR 5a PUERTA AVEO EMOTION 2010/") == "AVEO"
+    assert inferir_modelo("ABRAZADERA BARRA ESTAB. CENTRO AVEO") == "AVEO"
+    # Pieza multi-ajuste (aplica a 4 modelos a la vez): solo puede devolver
+    # uno, y debe ser alguno de los realmente listados, no vacío.
+    assert inferir_modelo("AMORTIGUADOR DEL. DER. SONIC/COBALT/ONIX/JOY (GAS)") in {
+        "SONIC", "COBALT", "ONIX", "JOY",
+    }
+    assert inferir_modelo("ABSORBEDOR BOMPER DEL. NEW DUSTER 2021/") == "DUSTER"
+    assert inferir_modelo("ANILLO EXOSTO NKR/TROOPER/LUV 2.3") in {"NKR", "TROOPER", "LUV"}
+    assert inferir_modelo("AMORTIGUADOR DEL. DER. SUZUKI ALTO K10 0.8/1.1 15/2021") == "ALTO"
+    assert inferir_modelo("ACOPLE CARDAN D-MAX 3.0 4X4") == "D MAX"
+    assert inferir_modelo("AMORTIGUADOR 5a PUERTA TOYOTA PRADO (VENTANILLA) 2009/") == "PRADO"
+    # "santafe" pegado (sin espacio) es como aparece de verdad en el catálogo,
+    # no solo "santa fe" — ambas formas deben resolver al mismo modelo.
+    assert inferir_modelo("AMORTIGUADOR SANTAFE 2010") == "SANTAFE"

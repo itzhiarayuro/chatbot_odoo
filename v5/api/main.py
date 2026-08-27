@@ -261,6 +261,44 @@ async def reiniciar_conversaciones(x_api_key: str | None = Header(default=None),
     return {"ok": True, "filas_borradas": borrados}
 
 
+@app.post("/admin/reinferir-vehiculo", tags=["sistema"])
+async def reinferir_vehiculo(x_api_key: str | None = Header(default=None),
+                             api_key: str | None = None):
+    """Recalcula modelo/año de TODO el catálogo ya guardado con la lista
+    vigente de MODELOS_VEHICULO (api/inventario.py), sin esperar a que Odoo
+    reenvíe cada referencia por /stock/sync.
+
+    Hace falta porque el stock_sync normal solo reinfiere lo que Odoo vuelve
+    a mandar: si se amplía MODELOS_VEHICULO (p.ej. al agregar marcas que ya
+    estaban en el catálogo pero no se reconocían, como pasó con Chevrolet/
+    Renault/Nissan...), las referencias que YA estaban guardadas con
+    modelo="" se quedan así hasta el próximo webhook de esa referencia
+    puntual — que puede tardar. Esto lo corrige de una sola vez. No toca
+    stock_real, precio, marca ni categoría — solo modelo/anio_desde/
+    anio_hasta, y solo donde la inferencia cambia algo."""
+    _verificar_token(x_api_key or api_key)
+    from .inventario import inferir_vehiculo
+
+    backend = obtener_backend()
+    productos = await asyncio.to_thread(backend.listar_productos)
+    cambiados = 0
+    actualizados = []
+    for p in productos:
+        modelo, desde, hasta = inferir_vehiculo(p.name)
+        nuevo = p.model_copy()
+        if modelo:
+            nuevo.modelo = modelo
+        if desde:
+            nuevo.anio_desde = desde
+        if hasta:
+            nuevo.anio_hasta = hasta
+        if (nuevo.modelo, nuevo.anio_desde, nuevo.anio_hasta) != (p.modelo, p.anio_desde, p.anio_hasta):
+            cambiados += 1
+        actualizados.append(nuevo)
+    await asyncio.to_thread(backend.reemplazar_productos, actualizados)
+    return {"ok": True, "total": len(actualizados), "actualizados": cambiados}
+
+
 @app.get("/admin/fichas", tags=["sistema"])
 async def admin_fichas(x_api_key: str | None = Header(default=None),
                        api_key: str | None = None):
@@ -281,6 +319,47 @@ async def admin_fichas(x_api_key: str | None = Header(default=None),
             }
             for f in fichas
         ],
+    }
+
+
+@app.get("/admin/modelos-candidatos", tags=["sistema"])
+async def admin_modelos_candidatos(x_api_key: str | None = Header(default=None),
+                                    api_key: str | None = None):
+    """Diagnóstico de solo lectura: tokens frecuentes en los nombres de
+    producto que NO están en MODELOS_VEHICULO (api/inventario.py) — candidatos
+    a modelos reales que el inferidor no está reconociendo, y por eso quedan
+    con modelo="" y el filtro por vehículo los excluye siempre. No modifica
+    nada."""
+    _verificar_token(x_api_key or api_key)
+    from collections import Counter
+    from .inventario import MODELOS_VEHICULO, inferir_modelo, _norm
+
+    backend = obtener_backend()
+    productos = await asyncio.to_thread(backend.listar_productos)
+    conocidos = set(MODELOS_VEHICULO)
+    stop = {
+        "de", "del", "la", "el", "los", "las", "un", "una", "y", "o", "con",
+        "para", "izq", "der", "izquierdo", "derecho", "delantero", "trasero",
+        "del.", "tras.", "izq.", "der.", "gas", "kit", "juego", "par",
+    }
+    ya_inferidos = 0
+    tokens_globales = Counter()
+    for p in productos:
+        if inferir_modelo(p.name):
+            ya_inferidos += 1
+            continue
+        for tok in _norm(p.name).split():
+            if len(tok) < 3 or tok in stop or tok in conocidos:
+                continue
+            if tok.isdigit():
+                continue
+            tokens_globales[tok] += 1
+    return {
+        "ok": True,
+        "total_productos": len(productos),
+        "con_modelo_inferido": ya_inferidos,
+        "sin_modelo_inferido": len(productos) - ya_inferidos,
+        "tokens_mas_frecuentes_sin_inferir": tokens_globales.most_common(250),
     }
 
 

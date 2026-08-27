@@ -2,11 +2,18 @@
 
 El Odoo del cliente (plan gratuito) no tiene campos de modelo ni de año, así que
 se extraen del texto del nombre con reglas simples: una lista de modelos
-conocidos Hyundai/Kia y una búsqueda de años de 4 dígitos. **Sin IA, sin costo
-por producto** — corre una vez al sincronizar cada referencia, no en cada
-búsqueda. Lo que no se pueda inferir queda vacío y el filtro por vehículo
-simplemente no aplica para ese producto (no se inventa un dato que no está).
-"""
+conocidos y una búsqueda de años de 4 dígitos. **Sin IA, sin costo por
+producto** — corre una vez al sincronizar cada referencia, no en cada búsqueda.
+Lo que no se pueda inferir queda vacío y el filtro por vehículo simplemente no
+aplica para ese producto (no se inventa un dato que no está).
+
+MODELOS_VEHICULO se armó analizando el catálogo real (15.712 referencias): el
+negocio NO es solo Hyundai/Kia — vende repuestos multimarca, y un primer corte
+que solo cubría Hyundai/Kia dejaba sin modelo inferido a dos tercios del
+catálogo (Aveo, Sandero, Spark, camiones NPR... nunca calzaban), lo que hacía
+fallar cualquier búsqueda por vehículo para esas referencias aunque sí hubiera
+stock. Ver /admin/modelos-candidatos para volver a auditar la cobertura si el
+catálogo cambia de proveedor/marca."""
 
 from __future__ import annotations
 
@@ -20,21 +27,45 @@ def _norm(texto: str) -> str:
     return " ".join(limpio.replace("-", " ").replace("/", " ").split())
 
 
-# Modelos de vehículo conocidos (Hyundai/Kia, que es lo que vende el cliente).
-# Se comparan normalizados; los de varias palabras se detectan primero para que
-# "GRAND I10" gane sobre "I10" y "SANTA FE" no se pierda. Ampliable a mano.
+# Modelos de vehículo conocidos, multimarca. Se comparan normalizados; los de
+# varias palabras se detectan primero para que "GRAND I10" gane sobre "I10" y
+# "SANTA FE" no se pierda. Ampliable a mano (o auditar de nuevo con
+# /admin/modelos-candidatos si cambia el catálogo).
 MODELOS_VEHICULO: tuple[str, ...] = (
     # Hyundai
-    "grand i10", "santa fe", "grand starex", "new accent", "accent",
-    "atos", "eon", "i10", "i25", "i30", "verna", "elantra", "sonata",
-    "tucson", "creta", "venue", "kona", "starex", "h1", "h100", "hd65",
-    "hd78", "county", "galloper", "terracan", "getz", "matrix", "veloster",
-    "azera", "porter", "excel", "sportage",
+    "grand i10", "santa fe", "santafe", "grand starex", "new accent",
+    "accent", "atos", "eon", "i10", "i25", "i30", "verna", "elantra",
+    "sonata", "tucson", "creta", "venue", "kona", "starex", "h1", "h100",
+    "hd65", "hd78", "county", "galloper", "terracan", "getz", "matrix",
+    "veloster", "azera", "porter", "excel", "sportage", "veracruz",
     # Kia
     "picanto", "morning", "new rio", "rio", "stonic", "cerato", "forte",
     "soul", "sorento", "carens", "carnival", "sedona", "k2500", "k2700",
     "k3", "k5", "pregio", "frontier", "mohave", "niro", "seltos", "spectra",
-    "shuma", "besta",
+    "shuma", "besta", "soluto",
+    # Chevrolet (y Daewoo, mismo linaje de modelos en Colombia)
+    "grand vitara", "aveo", "spark", "optra", "corsa", "luv", "sail",
+    "onix", "matiz", "cobalt", "sonic", "cruze", "tracker", "captiva",
+    "trooper", "lanos", "cielo", "joy", "n300", "n200",
+    # Camiones Chevrolet/Isuzu (misma nomenclatura NPR/NKR/NQR/NHR/FRR/NNR)
+    "npr", "nkr", "nqr", "nhr", "frr", "nnr", "d max",
+    # Renault
+    "sandero", "logan", "duster", "oroch", "clio", "megane", "symbol",
+    "twingo", "koleos", "kangoo", "stepway", "scenic", "trafic", "captur",
+    "master", "kwid",
+    # Suzuki
+    "vitara", "swift", "esteem", "alto", "tico",
+    # Nissan
+    "pulsar", "versa", "qashqai", "sentra", "tiida", "march", "np300",
+    "pathfinder",
+    # Toyota
+    "hilux", "prado", "vigo",
+    # Mazda
+    "m323", "m626", "cx5",
+    # Ford
+    "fiesta",
+    # Camiones Hino
+    "hino", "dutro",
 )
 
 # Se ordenan por longitud (en palabras) descendente: los nombres compuestos
