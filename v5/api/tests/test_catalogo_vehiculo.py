@@ -161,3 +161,54 @@ def test_buscar_no_cae_a_cross_vehiculo_con_vehiculo_dado():
     resultados, exacto = buscar(backend, "bateria", modelo="Aveo")
     assert resultados == []
     assert exacto is False
+
+
+# --- Año solo si hay ambigüedad real (la mayoría de productos no lo tienen) --
+
+
+def test_no_pide_anio_si_el_repuesto_aplica_a_cualquier_ano(config):
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="AMO-AVEO-01", name="AMORTIGUADOR AVEO", list_price=100000,
+            stock_real=5, modelo="Aveo", categoria="Suspension",
+            # Sin año cargado (0/0) = aplica a cualquiera — es el caso más común.
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="amortiguador", modelo="Aveo"), ctx  # sin año
+    )
+    assert "AMO-AVEO-01" in salida
+    assert "¿De qué año" not in salida
+
+
+def test_pide_anio_solo_si_el_mismo_repuesto_tiene_variantes_por_ano(config):
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="AMO-AVEO-08", name="AMORTIGUADOR AVEO 08-10", list_price=100000,
+            stock_real=5, modelo="Aveo", categoria="Suspension",
+            anio_desde=2008, anio_hasta=2010,
+        ),
+        Producto(
+            default_code="AMO-AVEO-11", name="AMORTIGUADOR AVEO 11-15", list_price=110000,
+            stock_real=5, modelo="Aveo", categoria="Suspension",
+            anio_desde=2011, anio_hasta=2015,
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="amortiguador", modelo="Aveo"), ctx  # sin año
+    )
+    assert "¿De qué año" in salida
+    # No se le ofrece ninguna todavía — falta saber cuál le sirve.
+    assert "AMO-AVEO-08" not in salida
+    assert "AMO-AVEO-11" not in salida
+
+    # Ahora sí da el año: se resuelve a la variante correcta.
+    salida2 = _consultar_stock(
+        EntradaConsultarStock(consulta="amortiguador", modelo="Aveo", anio=2012), ctx
+    )
+    assert "AMO-AVEO-11" in salida2
+    assert "AMO-AVEO-08" not in salida2

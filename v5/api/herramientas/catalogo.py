@@ -284,6 +284,25 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
             )
         return "No hay existencias de eso ahora mismo."
 
+    # La gran mayoría de productos no tiene año cargado (aplica a cualquiera:
+    # anio_desde=anio_hasta=0) — pedirlo siempre por adelantado es fricción
+    # de más. Solo hace falta cuando el MISMO repuesto tiene variantes reales
+    # por año (rangos distintos entre los resultados): ahí sí hay que saber
+    # cuál le sirve al cliente antes de ofrecerle cualquiera.
+    if entrada.anio == 0 and entrada.modelo and not sustituto:
+        rangos = {
+            (p.anio_desde, p.anio_hasta) for p in encontrados
+            if p.anio_desde or p.anio_hasta
+        }
+        if len(rangos) > 1:
+            opciones = ", ".join(
+                str(d) if d == h else f"{d}-{h}" for d, h in sorted(rangos)
+            )
+            return (
+                f"Para {entrada.modelo} este repuesto viene en versiones distintas según "
+                f"el año ({opciones}). ¿De qué año es el vehículo?"
+            )
+
     moneda = ctx.config.moneda
     # Precio especial: el cliente puede tener un ajuste en sus condiciones
     # comerciales. Se consulta una sola vez y se aplica al precio de lista, para
