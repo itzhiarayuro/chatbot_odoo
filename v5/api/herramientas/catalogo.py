@@ -22,11 +22,16 @@ from .registro import Contexto, Herramienta
 UMBRAL = 0.34
 MAX_RESULTADOS = 5
 
-# Línea propia del negocio: se identifica SOLO por el prefijo de la referencia
-# (default_code), nunca por el texto del nombre — ahí "GTI" puede ser una
-# versión del vehículo (ej. "BATERIA AVEO EMOTION/GTI/FIVE/OPTRA") y no nuestra
-# marca. Se usa para sustituir cuando el producto exacto no tiene stock.
-PREFIJO_MARCA_PROPIA = "GTI"
+# Línea propia del negocio: se identifica por el campo `marca` (lo que Odoo
+# resuelve vía x_marca_texto — ver ítem #Q5), NUNCA por el texto del nombre —
+# ahí "GTI" puede ser una versión del vehículo (ej. "BATERIA AVEO EMOTION/
+# GTI/FIVE/OPTRA") y no nuestra marca. Confirmado contra datos reales: el
+# campo default_code NO trae ningún prefijo distintivo (ej. "543028029R+"
+# con marca=GTI), así que un prefijo de referencia nunca iba a detectarla —
+# se usaba para sustituir cuando el producto exacto no tenía stock, y
+# tampoco se etiquetaba como línea propia en un listado normal con varias
+# marcas disponibles a la vez.
+MARCA_PROPIA = "GTI"
 
 # Palabras que no aportan nada al match y solo ensucian el puntaje.
 VACIAS = {
@@ -187,18 +192,26 @@ def buscar(backend: Backend, consulta: str,
     return [p for _, p in filtrados[:limite]], exacto
 
 
+def es_marca_propia(producto: Producto) -> bool:
+    """True si el campo `marca` del producto incluye la línea propia del
+    negocio (ver MARCA_PROPIA). Nunca mira el nombre — solo el campo real.
+    `marca` puede traer varias etiquetas separadas por coma (Odoo puede
+    resolver más de un tag a la vez, ej. "GTI, IDEAL" — ver x_marca_texto),
+    así que se compara por etiqueta, no por el campo completo."""
+    objetivo = normalizar(MARCA_PROPIA)
+    etiquetas = {normalizar(t) for t in producto.marca.split(",")}
+    return objetivo in etiquetas
+
+
 def buscar_marca_propia(
     backend: Backend, *, modelo: str = "", categoria: str = "",
     anio: int = 0, limite: int = MAX_RESULTADOS,
 ) -> list[Producto]:
-    """Existencias de la línea propia (default_code que empieza por el prefijo
-    de marca propia) para el mismo vehículo. Sustituto cuando el producto exacto
-    que pidió el cliente no tiene stock. Solo por PREFIJO de referencia — el
-    'GTI' que aparezca en el nombre del producto no cuenta."""
-    prefijo = normalizar(PREFIJO_MARCA_PROPIA)
+    """Existencias de la línea propia (marca == 'GTI') para el mismo vehículo.
+    Sustituto cuando el producto exacto que pidió el cliente no tiene stock."""
     candidatos = [
         p for p in productos_disponibles(backend)
-        if normalizar(p.default_code).startswith(prefijo) and p.disponible > 0
+        if es_marca_propia(p) and p.disponible > 0
     ]
     candidatos = _filtrar_por_vehiculo(candidatos, "", modelo, categoria, anio)
     return candidatos[:limite]
@@ -314,6 +327,12 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
     for p in encontrados:
         precio = precio_para(p.list_price, cond)
         linea = f"{p.name} (ref {p.default_code}): {moneda}{precio:g}, disponible"
+        # Cuando el mismo repuesto viene de varias marcas a la vez (línea
+        # propia y otras, todas con stock), se etiqueta cuál es la propia —
+        # no solo en el caso de sustitución de emergencia — para que el
+        # cliente elija con esa información, no adivinando por el precio.
+        if es_marca_propia(p):
+            linea += " — línea propia"
         if p.imagen_url:
             linea += f" — foto: {p.imagen_url}"
         lineas.append(linea)

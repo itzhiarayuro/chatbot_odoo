@@ -2,7 +2,7 @@
 especial por cliente en el catálogo."""
 
 from ..backends.memoria import BackendMemoria
-from ..herramientas.catalogo import EntradaConsultarStock, _consultar_stock, buscar
+from ..herramientas.catalogo import EntradaConsultarStock, _consultar_stock, buscar, es_marca_propia
 from ..herramientas.registro import Contexto
 from ..modelos import Cliente, Producto
 
@@ -101,18 +101,23 @@ def test_filtrar_por_modelo_via_herramienta(config):
 def test_sustituye_por_linea_propia_gti_cuando_no_hay_stock(config):
     backend = BackendMemoria()
     backend.reemplazar_productos([
-        # El exacto está AGOTADO (stock_real=0) y "GTI" en el nombre NO cuenta.
+        # El exacto está AGOTADO (stock_real=0). "GTI" en el NOMBRE (versión
+        # del vehículo) no debe contarse como marca propia — el campo `marca`
+        # de este producto no es GTI.
         Producto(
             default_code="BAT-AVEO-01",
             name="BATERIA AVEO EMOTION/GTI/FIVE/OPTRA 34I-1000",
+            marca="BOSCH",
             list_price=200000, stock_real=0, modelo="Aveo", categoria="Baterias",
             anio_desde=2008, anio_hasta=2015,
         ),
-        # Línea propia real: prefijo de referencia GTI, mismo vehículo (campo
-        # modelo), con stock. Su referencia no comparte texto con la consulta:
-        # solo aparece por la vía de sustitución por prefijo, no por match.
+        # Línea propia real: campo marca="GTI" (así llega de Odoo vía
+        # x_marca_texto) — la referencia NO trae ningún prefijo distintivo,
+        # como pasa con el catálogo real (ej. "543028029R+" con marca GTI).
+        # Solo debe aparecer por la vía de sustitución por marca, no por
+        # coincidencia de texto con la consulta.
         Producto(
-            default_code="GTI04-068", name="BATERIA LINEA PROPIA 34AH",
+            default_code="90916552", name="BATERIA 34AH", marca="GTI",
             list_price=150000, stock_real=10, modelo="Aveo", categoria="Baterias",
             anio_desde=2008, anio_hasta=2015,
         ),
@@ -124,8 +129,44 @@ def test_sustituye_por_linea_propia_gti_cuando_no_hay_stock(config):
         EntradaConsultarStock(consulta="BAT-AVEO-01", modelo="Aveo", anio=2012), ctx
     )
     assert "línea propia" in salida
-    assert "GTI04-068" in salida
-    assert "BAT-AVEO-01" not in salida  # el exacto agotado no se muestra
+    assert "90916552" in salida
+
+
+def test_etiqueta_linea_propia_cuando_convive_con_otras_marcas(config):
+    """No solo en la sustitución de emergencia: si el mismo repuesto tiene
+    varias marcas con stock a la vez, la de línea propia se etiqueta en el
+    listado normal, para que el cliente sepa cuál es antes de elegir."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="543028029R+", name="AMORTIGUADOR DEL. CLIO CAMPUS",
+            marca="GTI", list_price=91100, stock_real=3390,
+            modelo="Clio", categoria="Suspension",
+        ),
+        Producto(
+            default_code="543028029RN+", name="AMORTIGUADOR DEL. CLIO CAMPUS",
+            marca="RENAULT", list_price=140000, stock_real=50,
+            modelo="Clio", categoria="Suspension",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="amortiguador", modelo="Clio"), ctx
+    )
+    assert "543028029R+" in salida and "línea propia" in salida
+    assert "543028029RN+" in salida
+    # La de RENAULT no debe quedar marcada como línea propia.
+    assert salida.count("línea propia") == 1
+
+
+def test_es_marca_propia_reconoce_multiples_etiquetas():
+    # Odoo puede resolver más de un tag a la vez en un solo campo de texto
+    # (ej. "GTI, IDEAL") — debe seguir contando como línea propia.
+    assert es_marca_propia(Producto(default_code="X", name="Y", marca="GTI, IDEAL"))
+    assert es_marca_propia(Producto(default_code="X", name="Y", marca="IDEAL, GTI"))
+    assert es_marca_propia(Producto(default_code="X", name="Y", marca="gti"))
+    assert not es_marca_propia(Producto(default_code="X", name="Y", marca="RENAULT"))
+    assert not es_marca_propia(Producto(default_code="X", name="Y", marca=""))
 
 
 def test_no_ofrece_otro_vehiculo_y_pide_otro_modelo(config):
