@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+import re
 import time
 from typing import Any
 from contextlib import asynccontextmanager
@@ -233,6 +234,89 @@ def _verificar_token(x_api_key: str | None) -> None:
     if not hmac.compare_digest(x_api_key or "", _config.api_token):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Token inválido")
+
+
+# Frases que afirman que el pago/pedido ya quedó resuelto. El modelo de IA
+# (gratis, sin garantías de fidelidad) puede alucinar una de estas aunque la
+# herramienta real haya dicho lo contrario — pasó en producción: el cliente
+# escribió "ya pagué" + su código 2FA, la herramienta contestó (correctamente)
+# "cuando el pago quede confirmado, despachamos", y el modelo igual le mandó
+# al cliente "el pedido está confirmado y en ruta" sin que hubiera pago real
+# (ni webhook de Wompi ni comprobante). Esto no se resuelve con más prompt —
+# ya se le pidió explícitamente decir la verdad y falló — así que se verifica
+# contra el estado real del pedido antes de dejar salir la respuesta.
+_FRASES_CONFIRMACION_PAGO = (
+    "en ruta", "en despacho", "número de guía", "numero de guia",
+    "pedido confirmado", "pedido está confirmado", "ya está pagado",
+    "queda pagado", "quedó pagado", "pago fue confirmado",
+    "confirmado y en", "le envío la factura", "le envio la factura",
+    "factura en pdf",
+)
+
+
+def _corregir_afirmacion_falsa_de_pago(texto: str, backend, telefono: str) -> str:
+    """Si la respuesta suena a "ya pagó / ya se despachó" pero el pedido real
+    del cliente no llegó a PAGADO/FACTURADO, se reemplaza por el estado
+    verdadero. Nunca al revés: si el texto no contiene esas frases, no se
+    toca — esto es un backstop, no un reescritor general."""
+    if not telefono:
+        return texto
+    bajo = texto.lower()
+    if not any(frase in bajo for frase in _FRASES_CONFIRMACION_PAGO):
+        return texto
+    pedidos = backend.listar_pedidos(telefono)
+    if not pedidos:
+        return texto
+    reciente = max(pedidos, key=lambda p: p.creado_en)
+    if reciente.estado in (EstadoPedido.PAGADO, EstadoPedido.FACTURADO):
+        return texto
+    log.warning(
+        "Respuesta corregida: el modelo afirmó pago/despacho confirmado pero "
+        "pedido %s sigue en %s", reciente.pedido_id, reciente.estado.value,
+    )
+    # El mensaje se adapta al medio de pago: con Wompi el cobro se confirma
+    # solo por el link (el cliente NO manda ninguna foto — pedírsela confunde,
+    # sobre todo a quien no maneja bien la tecnología). Con comprobante manual
+    # sí se espera la foto. En ningún caso se le habla de "comprobante" a un
+    # cliente que paga por link.
+    if _config.pago == "wompi":
+        return (
+            f"Su pedido {reciente.pedido_id} todavía no me aparece pagado. "
+            "Apenas pague por el link que le envié, se confirma solo y "
+            "seguimos con el envío. Si necesita el link otra vez, dígame."
+        )
+    return (
+        f"Su pedido {reciente.pedido_id} todavía no me aparece pagado. "
+        "Cuando pague, mándeme la foto del comprobante por aquí y seguimos "
+        "con el envío."
+    )
+
+
+# Dominios que de verdad puede emitir el sistema (nunca los inventa el modelo):
+# el checkout real de Wompi, el acortador de la política de datos, y el link
+# de Google Maps que arma enlace_maps() para confirmar la dirección. Cualquier
+# otra URL en el texto del modelo es, por definición, inventada — el LLM
+# (gratis, sin garantías de fidelidad) puede alucinar un link "de ejemplo"
+# (ej. "pay.example.com/PED-000001") cuando el cliente pide el link de pago,
+# aunque el link real ya se haya mandado por el canal del documento (avisos/
+# notificador), nunca en este texto. Mismo principio que
+# _corregir_afirmacion_falsa_de_pago: no se resuelve con más prompt, se
+# verifica el resultado.
+_DOMINIOS_PERMITIDOS = ("checkout.wompi.co", "bit.ly", "google.com")
+_URL_RE = re.compile(r"https?://[^\s)\]]+")
+
+
+def _quitar_urls_inventadas(texto: str) -> str:
+    """Elimina del texto cualquier URL que no sea de un dominio que el sistema
+    de verdad emite. El link real de pago/factura viaja aparte, como
+    documento — nunca debería hacer falta que el modelo lo escriba a mano."""
+    def _reemplazar(m: re.Match) -> str:
+        url = m.group(0)
+        if any(dominio in url for dominio in _DOMINIOS_PERMITIDOS):
+            return url
+        log.warning("URL inventada por el modelo, removida de la respuesta: %s", url)
+        return ""
+    return _URL_RE.sub(_reemplazar, texto)
 
 
 # ---------------------------------------------------------------------------
@@ -530,6 +614,8 @@ async def chat(
         sistema=sistema,
         contexto=contexto,
     )
+    resultado.texto = _corregir_afirmacion_falsa_de_pago(resultado.texto, backend, telefono)
+    resultado.texto = _quitar_urls_inventadas(resultado.texto)
 
     tocar_perfil(backend, cliente)
 
