@@ -14,6 +14,7 @@ from difflib import SequenceMatcher
 from pydantic import BaseModel, Field
 
 from ..backends.base import Backend
+from ..inventario import inferir_anios
 from ..modelos import ESTADOS_QUE_RESERVAN, Producto
 from ..precios import precio_para
 from .registro import Contexto, Herramienta
@@ -142,14 +143,86 @@ def expandir_sinonimos(consulta: str, grupos: list[set[str]]) -> str:
 def _coincide_campo(valor_producto: str, filtro: str) -> bool:
     """Match normalizado y tolerante para marca/modelo/categoría. Un filtro
     vacío no filtra; un filtro con valor exige que el producto traiga ese dato
-    (si el producto no lo tiene cargado, no puede afirmarse que coincide)."""
+    (si el producto no lo tiene cargado, no puede afirmarse que coincide).
+
+    Tolera errores de tipeo del cliente (ej. "gran vitara" sin la 'd' de
+    "grand vitara"): un substring exacto sigue bastando, pero si no lo hay
+    se admite también una cercanía alta de texto — si no, un typo hacía caer
+    el filtro estricto de vehículo a cero resultados y el bot respondía "no
+    tengo" con el producto disponible en el catálogo."""
     f = normalizar(filtro)
     if not f:
         return True
     v = normalizar(valor_producto)
     if not v:
         return False
-    return f in v or v in f
+    if f in v or v in f:
+        return True
+    return SequenceMatcher(None, f, v).ratio() >= 0.8
+
+
+def _modelo_coincide(producto: Producto, filtro: str) -> bool:
+    """Filtro de modelo 'anclado al texto', pensado para un catálogo donde el
+    vehículo a veces está en la columna `modelo` y a veces solo en el nombre.
+
+    El modelo del cliente vale si:
+      1) coincide con la columna `modelo` (con tolerancia a typos, como antes), o
+      2) está ESCRITO en el nombre del producto — así funcionan los casos
+         multi-modelo ('...VERNA/GYRO', la columna solo trae VERNA) y las filas
+         con la columna incompleta, SIN tener que duplicar filas ni perfeccionar
+         la columna en 50k productos.
+
+    Deliberadamente NO se trata "sin modelo" como universal: en el catálogo real
+    hay piezas de un carro puntual cuyo vehículo solo aparece como código en el
+    nombre (R9, MB2000, NPR...) y no en la columna; darlas por universales las
+    colaba en búsquedas de otro carro. Ante la duda, se excluye: es lo que evita
+    ofrecer la pieza equivocada."""
+    if not normalizar(filtro):
+        return True
+
+    # 1) Contra la columna: cubre el match exacto y el typo (ej. "gran vitara").
+    #    Aquí la tolerancia a typos es segura: compara contra un valor corto y
+    #    controlado (la columna modelo), no contra texto libre.
+    if _coincide_campo(producto.modelo, filtro):
+        return True
+
+    # 2) Contra el nombre: el modelo aparece escrito ahí (multi-modelo con '/',
+    #    o columna vacía/incompleta). Se exige match EXACTO de cada token —
+    #    SIN tolerancia a typos: verificado contra el catálogo real, permitir
+    #    fuzzy palabra-por-palabra contra texto libre es peligroso ("sportage"
+    #    vs "soporte" da ratio 0.80, justo el umbral, y "soporte" es una de las
+    #    palabras más comunes del catálogo — colaba piezas de CUALQUIER carro
+    #    con "soporte" en el nombre como si fueran de Sportage). Se exigen
+    #    TODOS los tokens del modelo para que "grand vitara" no lo arrastre un
+    #    "grand i10" por compartir "grand".
+    tokens_modelo = set(_tokens(filtro))
+    tokens_nombre = set(_tokens(producto.name))
+    return bool(tokens_modelo) and tokens_modelo <= tokens_nombre
+
+
+def _rango_anio(producto: Producto) -> tuple[int, int]:
+    """(anio_desde, anio_hasta) del producto: la columna si la trae, si no,
+    inferido en vivo del `name` (mismos años que ya escribe/escribiría
+    inferir_vehiculo en el sync). (0, 0) si no hay ninguna pista en ningún
+    lado."""
+    if producto.anio_desde or producto.anio_hasta:
+        return (producto.anio_desde, producto.anio_hasta)
+    return inferir_anios(producto.name)
+
+
+def _anio_coincide(producto: Producto, anio: int) -> bool:
+    """Como Producto.aplica_para_anio, pero sin depender de que la columna
+    anio_desde/anio_hasta esté poblada: si viene vacía, se infiere del nombre
+    al momento de buscar — igual que ya hace `_modelo_coincide` con el modelo,
+    para no quedar a merced de una columna que puede estar mal cargada o en
+    cero. Sin ninguna pista en ningún lado, aplica a cualquier año (mismo
+    criterio ya usado cuando el repuesto de verdad no declara año)."""
+    if not anio:
+        return True
+    desde, hasta = _rango_anio(producto)
+    if not desde and not hasta:
+        return True
+    return desde <= anio <= hasta
 
 
 def _filtrar_por_vehiculo(
@@ -158,9 +231,9 @@ def _filtrar_por_vehiculo(
     return [
         p for p in productos
         if _coincide_campo(p.marca, marca)
-        and _coincide_campo(p.modelo, modelo)
+        and _modelo_coincide(p, modelo)
         and _coincide_campo(p.categoria, categoria)
-        and p.aplica_para_anio(anio)
+        and _anio_coincide(p, anio)
     ]
 
 
@@ -244,7 +317,23 @@ class EntradaConsultarStock(BaseModel):
             "negocio solo vende para esas marcas, filtrar por eso no sirve de "
             "nada. Es una ETIQUETA/calidad interna del producto (ej. 'IDEAL'), "
             "úsala solo si el cliente la menciona explícitamente por ese "
-            "nombre. Para el vehículo del cliente usa 'modelo' y 'anio'."
+            "nombre EN ESTE MENSAJE. Nunca la reutilices de un turno anterior "
+            "por tu cuenta: si el cliente pregunta de nuevo por el mismo "
+            "repuesto sin repetir la marca, este campo va vacío, para que se "
+            "muestren TODAS las referencias que existan (línea propia y "
+            "cualquier otro proveedor) con stock. Para el vehículo del "
+            "cliente usa 'modelo' y 'anio'."
+        ),
+    )
+    revalidar: bool = Field(
+        default=False,
+        description=(
+            "True cuando el cliente pide confirmar o volver a revisar el "
+            "stock de algo que ya se le mostró antes en esta conversación "
+            "(ej. 'revisa otra vez', 'ya llegó?', 'sigue disponible?', "
+            "'confírmame stock'). Fuerza una lectura fresca del inventario "
+            "en vez de usar el dato en caché, para que el número sea el de "
+            "ahora mismo, no el de hace unos segundos."
         ),
     )
     modelo: str = Field(
@@ -262,6 +351,12 @@ class EntradaConsultarStock(BaseModel):
 
 
 def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
+    # Revalidación: el cliente quiere el dato de ahora mismo, no el que quedó
+    # en caché hace hasta 45s (ver BackendSheets._ttl) — se lee fresco antes
+    # de buscar.
+    if entrada.revalidar:
+        ctx.backend.refrescar_cache()
+
     grupos = parsear_sinonimos(ctx.config.negocio_sinonimos)
     consulta = expandir_sinonimos(entrada.consulta, grupos)
     encontrados, exacto = buscar(
@@ -304,8 +399,7 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
     # cuál le sirve al cliente antes de ofrecerle cualquiera.
     if entrada.anio == 0 and entrada.modelo and not sustituto:
         rangos = {
-            (p.anio_desde, p.anio_hasta) for p in encontrados
-            if p.anio_desde or p.anio_hasta
+            r for p in encontrados if (r := _rango_anio(p)) != (0, 0)
         }
         if len(rangos) > 1:
             opciones = ", ".join(
@@ -372,7 +466,11 @@ def herramientas() -> list[Herramienta]:
                 "vehículo cuando el cliente los mencione — 'marca' NO es la marca del "
                 "vehículo, no la uses para eso (ver su descripción). Úsala siempre que "
                 "pregunten por un producto, un precio o si hay existencias. Pasa lo "
-                "que el cliente pidió tal cual."
+                "que el cliente pidió tal cual. Cuando el mismo repuesto tiene varias "
+                "referencias con stock (línea propia y de otros proveedores), la "
+                "herramienta las devuelve TODAS: muéstraselas todas al cliente, nunca "
+                "elijas o resumas a una sola. Marca 'revalidar' en true si el cliente "
+                "pide confirmar stock de algo ya mostrado antes."
             ),
             esquema=EntradaConsultarStock,
             ejecutar=_consultar_stock,

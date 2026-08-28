@@ -253,3 +253,282 @@ def test_pide_anio_solo_si_el_mismo_repuesto_tiene_variantes_por_ano(config):
     )
     assert "AMO-AVEO-11" in salida2
     assert "AMO-AVEO-08" not in salida2
+
+
+def test_filtro_modelo_tolera_typo_del_cliente(config):
+    """Bug reportado: el cliente escribió "gran vitara" (sin la 'd' de
+    "grand vitara") y el bot dijo que no tenía, aunque el producto exacto
+    estaba disponible. El filtro de modelo era substring literal, sin
+    tolerancia a typos."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="41601-78K01+", name="AMORTIGUADOR DEL. DER. GRAND VITARA SZ 05/",
+            marca="GTI", list_price=125650, stock_real=3540,
+            modelo="GRAND VITARA", categoria="Suspension",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(
+            consulta="amortiguador delantero derecho", modelo="gran vitara sz",
+        ), ctx,
+    )
+    assert "41601-78K01+" in salida
+
+
+def test_filtro_modelo_no_mezcla_vehiculos_distintos(config):
+    """La tolerancia a typos no debe abrir la puerta a ofrecer otro carro:
+    "Aveo" y "Spark" son modelos reales distintos, no un error de tipeo."""
+    backend = BackendMemoria()
+    resultados, _ = buscar(backend, "", modelo="Spork")  # typo de "Spark"
+    assert [r.default_code for r in resultados] == ["FIL-AIR-01"]
+    resultados_aveo, _ = buscar(backend, "", modelo="Aveo")
+    assert "FIL-AIR-01" not in [r.default_code for r in resultados_aveo]
+
+
+def test_muestra_todas_las_referencias_con_stock_del_mismo_repuesto(config):
+    """Bug reportado: dos SKU del mismo repuesto (línea propia GTI y otro
+    proveedor), ambos con stock — el bot solo mostraba la GTI. Sin que el
+    cliente pida una marca explícita, deben aparecer las dos."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="41601-78K01+", name="AMORTIGUADOR DEL. DER. GRAND VITARA SZ 05/",
+            marca="GTI", list_price=125650, stock_real=3540,
+            modelo="GRAND VITARA", categoria="Suspension",
+        ),
+        Producto(
+            default_code="41601-78K01BP+", name="AMORTIGUADOR DEL. DER. GRAND VITARA SZ 05/",
+            marca="BEST PARTS", list_price=101200, stock_real=1100,
+            modelo="GRAND VITARA", categoria="Suspension",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(
+            consulta="amortiguador delantero derecho grand vitara", modelo="GRAND VITARA",
+        ), ctx,
+    )
+    assert "41601-78K01+" in salida
+    assert "41601-78K01BP+" in salida
+    assert "línea propia" in salida  # solo la GTI debe llevar la etiqueta
+
+
+# --- Filtro de modelo anclado al texto (multi-modelo, universal, sin cruce) ---
+
+
+def test_modelo_en_nombre_aunque_columna_incompleta(config):
+    """El repuesto sirve para VERNA y GYRO (nombre con '/'), pero la columna
+    `modelo` solo trae VERNA. El cliente de GYRO debe encontrarlo igual —sin
+    tener que duplicar la fila ni perfeccionar la columna en 50k productos."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="ABRZ-01",
+            name="ABRAZADERA BARRA ESTAB. DEL. HD. VERNA/GYRO",
+            list_price=15000, stock_real=10, modelo="VERNA", categoria="Suspension",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="abrazadera barra estabilizadora", modelo="gyro"), ctx
+    )
+    assert "ABRZ-01" in salida
+
+
+def test_multimodelo_por_separador_en_el_nombre(config):
+    """Dos modelos en el nombre (TUCSON / SPORTAGE): encontrable por cualquiera."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="ACPL-01",
+            name="ACOPLE BOMBA INYECCION HD. TUCSON/KIA NEW SPORTAGE DIESEL",
+            list_price=90000, stock_real=5, modelo="", categoria="Motor",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    por_tucson = _consultar_stock(
+        EntradaConsultarStock(consulta="acople bomba inyeccion", modelo="tucson"), ctx
+    )
+    por_sportage = _consultar_stock(
+        EntradaConsultarStock(consulta="acople bomba inyeccion", modelo="sportage"), ctx
+    )
+    assert "ACPL-01" in por_tucson
+    assert "ACPL-01" in por_sportage
+
+
+def test_pieza_generica_sin_modelo_y_no_cruza_carros(config):
+    """Una abrazadera genérica se pide SIN modelo (así pregunta el cliente por un
+    repuesto universal) y se encuentra. Y una pieza de OTRO carro cuyo vehículo
+    solo está en el nombre como código (R9) NO se cuela cuando el cliente da su
+    carro — ante la duda con "sin modelo", se prefiere no ofrecer de más."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="ABRZ-4060", name="ABRAZADERA 40-60 MM",
+            list_price=8000, stock_real=100, modelo="", categoria="",
+        ),
+        # Pieza de otro carro con el vehículo SOLO en el nombre (código raro R9).
+        Producto(
+            default_code="ABRZ-R9", name="ABRAZADERA BARRA ESTAB. PUNTA R9",
+            list_price=9000, stock_real=20, modelo="", categoria="",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+
+    # Sin modelo (consulta genérica): la abrazadera universal aparece.
+    generica = _consultar_stock(EntradaConsultarStock(consulta="abrazadera 40-60"), ctx)
+    assert "ABRZ-4060" in generica
+
+    # Con un carro distinto (optra): la de R9 NO se cuela.
+    con_carro = _consultar_stock(
+        EntradaConsultarStock(consulta="abrazadera barra estabilizadora", modelo="optra"), ctx
+    )
+    assert "ABRZ-R9" not in con_carro
+
+
+def test_universal_no_inunda_navegacion_de_solo_modelo(config):
+    """Sin consulta ('qué hay para mi Spark'), los consumibles universales NO se
+    vuelcan: se mantiene estricto al vehículo."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="FIL-SPARK", name="Filtro de aire Spark",
+            list_price=70, stock_real=25, modelo="Spark", categoria="Filtros",
+        ),
+        Producto(
+            default_code="ACEITE-75W90", name="ACEITE CAJA 75W90 (X CUARTO)",
+            list_price=30000, stock_real=50, modelo="", categoria="",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(EntradaConsultarStock(modelo="Spark"), ctx)  # sin consulta
+    assert "FIL-SPARK" in salida
+    assert "ACEITE-75W90" not in salida
+
+
+def test_no_confunde_grand_vitara_con_grand_i10(config):
+    """Modelos multi-palabra que comparten un token ('grand') no deben cruzarse:
+    el de Grand Vitara no debe traer el de Grand i10."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="AMO-GV", name="AMORTIGUADOR DEL. GRAND VITARA",
+            list_price=125000, stock_real=8, modelo="GRAND VITARA", categoria="Suspension",
+        ),
+        Producto(
+            default_code="AMO-GI10", name="AMORTIGUADOR DEL. GRAND I10",
+            list_price=110000, stock_real=8, modelo="GRAND I10", categoria="Suspension",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="amortiguador", modelo="grand vitara"), ctx
+    )
+    assert "AMO-GV" in salida
+    assert "AMO-GI10" not in salida
+
+
+# --- Año en vivo desde el nombre cuando la columna está vacía ----------------
+
+
+def test_anio_se_infiere_del_nombre_cuando_columna_esta_en_cero(config):
+    """Si anio_desde/anio_hasta quedaron en 0 (columna sin poblar), el filtro
+    de año no debe volverse un no-op: se infiere del propio nombre, igual que
+    ya hace inferir_vehiculo en el sync. 'SCENIC II 2003/2009' debe aplicar
+    para 2005 (dentro del rango) y no para 2015 (fuera)."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="AMO-SCENIC", name="AMORTIGUADOR TRAS. SCENIC II 2003/2009 (GAS)",
+            list_price=150000, stock_real=5, modelo="",
+            anio_desde=0, anio_hasta=0,  # columna vacía, a propósito
+        ),
+    ])
+    dentro, _ = buscar(backend, "amortiguador", modelo="scenic", anio=2005)
+    fuera, _ = buscar(backend, "amortiguador", modelo="scenic", anio=2015)
+    assert [r.default_code for r in dentro] == ["AMO-SCENIC"]
+    assert fuera == []
+
+
+def test_anio_en_cero_no_rompe_el_caso_sin_anio_en_ningun_lado(config):
+    """Un repuesto que de verdad no declara año (ni en columna ni en nombre)
+    sigue aplicando a cualquier año — no se vuelve más estricto de lo que ya
+    era. Es el comportamiento de la mayoría del catálogo."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="AMO-GENERICO", name="AMORTIGUADOR TRASERO UNIVERSAL",
+            list_price=90000, stock_real=5, modelo="", anio_desde=0, anio_hasta=0,
+        ),
+    ])
+    resultados, _ = buscar(backend, "amortiguador", anio=2019)
+    assert [r.default_code for r in resultados] == ["AMO-GENERICO"]
+
+
+def test_columna_real_sigue_ganando_sobre_inferencia_del_nombre(config):
+    """Si la columna SÍ trae un año explícito, se respeta tal cual — no se
+    reemplaza por lo que diga (o no diga) el nombre."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="AMO-CURADO", name="AMORTIGUADOR SIN AÑO EN EL NOMBRE",
+            list_price=90000, stock_real=5, modelo="",
+            anio_desde=2015, anio_hasta=2018,
+        ),
+    ])
+    dentro, _ = buscar(backend, "amortiguador", anio=2016)
+    fuera, _ = buscar(backend, "amortiguador", anio=2020)
+    assert [r.default_code for r in dentro] == ["AMO-CURADO"]
+    assert fuera == []
+
+
+def test_pregunta_por_anio_funciona_con_columna_en_cero(config):
+    """La pregunta '¿de qué año es su carro?' (cuando el mismo repuesto tiene
+    variantes por año) también debe seguir funcionando aunque la columna
+    anio_desde/anio_hasta esté en cero — se arma desde el nombre."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="AMO-AVEO-08", name="AMORTIGUADOR AVEO 2008/2010",
+            list_price=100000, stock_real=5, modelo="Aveo",
+            anio_desde=0, anio_hasta=0,
+        ),
+        Producto(
+            default_code="AMO-AVEO-11", name="AMORTIGUADOR AVEO 2011/2015",
+            list_price=110000, stock_real=5, modelo="Aveo",
+            anio_desde=0, anio_hasta=0,
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="amortiguador", modelo="Aveo"), ctx  # sin año
+    )
+    assert "¿De qué año" in salida
+
+
+def test_revalidar_fuerza_lectura_fresca_del_backend(config):
+    """Si el cliente pide confirmar stock de algo ya mostrado, no debe
+    responderse con el dato en caché — se relee el catálogo antes de buscar."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="41601-78K01BP+", name="AMORTIGUADOR DEL. DER. GRAND VITARA SZ 05/",
+            marca="BEST PARTS", list_price=101200, stock_real=0,
+            modelo="GRAND VITARA", categoria="Suspension",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+
+    llamadas = []
+    original = backend.refrescar_cache
+    def _espia():
+        llamadas.append(True)
+        original()
+    backend.refrescar_cache = _espia
+
+    _consultar_stock(
+        EntradaConsultarStock(consulta="41601-78K01BP+", revalidar=True), ctx
+    )
+    assert llamadas, "revalidar=True debe llamar a refrescar_cache() antes de buscar"
