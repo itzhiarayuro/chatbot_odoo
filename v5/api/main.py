@@ -319,6 +319,44 @@ def _quitar_urls_inventadas(texto: str) -> str:
     return _URL_RE.sub(_reemplazar, texto)
 
 
+# Frases que afirman que un pedido/reserva ya quedó registrado. Detectado en
+# producción: cuando los proveedores de IA gratuitos se agotan (rate limit) el
+# rotador cae al último recurso — responder SIN function calling (ver
+# rotador.py, "modo degradado"). Ahí el modelo no tiene forma real de llamar
+# registrar_pedido, pero como el prompt lo entrena a ese patrón, alucina el
+# texto de la llamada como si fuera texto normal y le dice al cliente "¡Listo!
+# he apartado su pedido" sin que nada se haya guardado. Un registrar_pedido
+# real SIEMPRE genera un aviso tipo "documento" (el comprobante en PDF, ver
+# pedidos.py) — si el texto suena a pedido confirmado y no hubo ningún
+# documento en este turno, es alucinación.
+_FRASES_CONFIRMACION_PEDIDO = (
+    "he apartado", "quedó apartado", "queda apartado", "pedido registrado",
+    "pedido quedó registrado", "ya registré su pedido", "lo registré",
+    "listo, pedido", "pedido listo", "le envié el comprobante",
+    "le envie el comprobante",
+)
+
+
+def _corregir_pedido_no_registrado(texto: str, avisos: list) -> str:
+    """Si el texto suena a pedido confirmado pero ningún aviso de este turno
+    fue un documento real (el comprobante que solo sale de un
+    registrar_pedido que sí corrió), se reemplaza por un mensaje honesto."""
+    bajo = texto.lower()
+    if not any(frase in bajo for frase in _FRASES_CONFIRMACION_PEDIDO):
+        return texto
+    if any(getattr(a, "tipo", "") == "documento" for a in avisos):
+        return texto
+    log.warning(
+        "Respuesta corregida: el modelo afirmó que un pedido quedó "
+        "registrado pero no se generó ningún comprobante en este turno "
+        "(posible modo degradado del rotador de IA)."
+    )
+    return (
+        "Disculpe, tuve un problema técnico y no logré registrar el pedido. "
+        "¿Me confirma de nuevo qué necesita para intentarlo otra vez?"
+    )
+
+
 # ---------------------------------------------------------------------------
 # /health
 # ---------------------------------------------------------------------------
@@ -614,16 +652,20 @@ async def chat(
         sistema=sistema,
         contexto=contexto,
     )
-    resultado.texto = _corregir_afirmacion_falsa_de_pago(resultado.texto, backend, telefono)
-    resultado.texto = _quitar_urls_inventadas(resultado.texto)
-
-    tocar_perfil(backend, cliente)
-
     # Avisos de herramientas (PDFs, notificaciones al vendedor) que salieron
     # de la ejecución de este turno — ver _avisos_del_turno: antes solo se
     # enviaba contexto.avisos, así que el comprobante en PDF de cada pedido
     # (con el precio y el detalle) nunca le llegaba de verdad al cliente.
+    # Se calcula ANTES de corregir el texto: _corregir_pedido_no_registrado
+    # necesita saber si de verdad salió un documento en este turno.
     avisos = _avisos_del_turno(contexto, resultado)
+
+    resultado.texto = _corregir_afirmacion_falsa_de_pago(resultado.texto, backend, telefono)
+    resultado.texto = _quitar_urls_inventadas(resultado.texto)
+    resultado.texto = _corregir_pedido_no_registrado(resultado.texto, avisos)
+
+    tocar_perfil(backend, cliente)
+
     if avisos and _notificador:
         await _notificador.enviar_todos(avisos)
 
