@@ -43,13 +43,23 @@ def test_kyc_respuesta_incorrecta_reintenta(backend):
     assert cliente.kyc_intentos == 1
 
 
-def test_kyc_tres_fallos_deriva_a_humano(backend):
+def test_kyc_tres_fallos_deriva_a_humano_y_no_deja_al_cliente_sin_salida(backend):
+    """Bug reportado: al agotar los 3 intentos el gate seguía bloqueando
+    (bloquear=True) sin cambiar ningún estado, así que en el siguiente turno
+    gate_kyc volvía a caer aquí y repetía el mismo mensaje para siempre — un
+    loop real, sin que ningún humano se enterara. Tras el tercer fallo debe
+    DESBLOQUEAR (mismo patrón de escape que gate_nit) para que la
+    conversación pueda seguir."""
     cliente = _cliente_carlos_en_asesoria(backend)
     gate_kyc(backend, cliente, "")
     for _ in range(3):
         r = gate_kyc(backend, cliente, "respuesta mala")
-    assert r.bloquear
+    assert not r.bloquear
     assert r.texto == MENSAJE_KYC_FALLIDO
+
+    # Y el turno siguiente NO debe volver a preguntar (eso sería el loop).
+    r2 = gate_kyc(backend, cliente, "necesito una bujía")
+    assert not r2.bloquear
 
 
 def test_kyc_no_aplica_a_cliente_sin_ficha(backend):

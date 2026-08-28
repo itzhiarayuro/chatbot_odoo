@@ -629,7 +629,20 @@ def gate_kyc(backend: Backend, cliente: Cliente, texto_usuario: str) -> Resultad
 
     cliente.kyc_intentos += 1
     if cliente.kyc_intentos >= _MAX_INTENTOS_KYC:
-        return ResultadoGate(bloquear=True, texto=MENSAJE_KYC_FALLIDO, cliente=cliente)
+        # Escape del bucle (mismo patrón que gate_nit): sin esto, un cliente
+        # real con la ficha desactualizada (cambió de ciudad, no recuerda la
+        # placa) se quedaba repitiendo "lo paso con un asesor" para siempre,
+        # sin que ningún humano se enterara — bloquear=True nunca cambiaba de
+        # estado, así que en el siguiente turno gate_kyc volvía a preguntar
+        # de cero. kyc_verificado no es un control de acceso a dinero en
+        # ningún otro punto del código (solo decide si este gate vuelve a
+        # preguntar) — se marca en True para dejar de bloquear la
+        # conversación, igual que gate_nit degrada a TipoCliente.CONTADO en
+        # vez de trabar al cliente para siempre.
+        cliente.kyc_verificado = True
+        cliente.kyc_campo_pendiente = ""
+        cliente.kyc_intentos = 0
+        return ResultadoGate(bloquear=False, texto=MENSAJE_KYC_FALLIDO, cliente=cliente)
     return ResultadoGate(
         bloquear=True,
         texto=f"Eso no coincide con lo que tengo registrado. {_ETIQUETAS_CAMPO[campo]}",

@@ -63,6 +63,17 @@ def _confirmar_entrega(entrada: EntradaConfirmarEntrega, ctx: Contexto):
     if not candidatos:
         return "No hay ningún envío pendiente de confirmar para este cliente."
 
+    if len(candidatos) > 1 and not entrada.pedido_id:
+        # Sin pedido_id, tomar el último de la lista confirmaba el envío
+        # equivocado cuando el cliente tenía más de un pedido en tránsito a
+        # la vez ("sí me llegó" sin aclarar cuál) — se pide el número en vez
+        # de adivinar.
+        numeros = ", ".join(e.pedido_id for e in candidatos)
+        return (
+            f"Tiene más de un pedido en tránsito ({numeros}). "
+            "¿Cuál de estos le llegó?"
+        )
+
     envio = candidatos[-1]
     simulador.confirmar_recibido(envio, entrada.recibido, entrada.nota)
     ctx.backend.guardar_envio(envio)

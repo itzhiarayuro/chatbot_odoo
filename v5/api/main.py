@@ -666,13 +666,25 @@ async def comprobante_pago(
     body: EntradaComprobante,
     x_api_key: str | None = Header(default=None),
 ):
-    """n8n baja la foto del pago y la manda acá como base64."""
+    """n8n baja la foto del pago y la manda acá como base64.
+
+    Con PAGO=wompi la única verdad del pago es el webhook firmado del banco
+    (/pagos/webhook) — nunca una foto. Sin este freno, cualquiera con el
+    x-api-key general podría aprobar un pedido llamando este endpoint sin
+    que Wompi haya cobrado nada (mismo bypass que ya se evita en /chat, ver
+    comentario ahí mismo)."""
     _verificar_token(x_api_key)
 
     backend = obtener_backend()
     pedido = pedido_pendiente_de_pago(backend, body.telefono, body.pedido_id)
     if not pedido:
         return {"ok": False, "detalle": "No hay pedido pendiente de pago para ese número"}
+
+    if _config.pago == "wompi":
+        return {
+            "ok": False,
+            "detalle": "En modo wompi el pago solo se confirma por el webhook firmado.",
+        }
 
     pedido_act, mensajes = await procesar_pago(
         _config, backend, pedido,
