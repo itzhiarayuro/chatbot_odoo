@@ -6,3 +6,4 @@ google-auth>=2.30
 google-api-python-client>=2.130
 pytest>=8.2
 pytest-asyncio>=0.23
+rapidfuzz>=3.0
