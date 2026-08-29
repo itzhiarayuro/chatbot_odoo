@@ -65,6 +65,20 @@ def test_interpretar_consentimiento_coloquial_y_typos():
         assert interpretar_consentimiento(t) is True, t
 
 
+def test_interpretar_consentimiento_conjugaciones_plurales():
+    """Bug reportado: 'si aceptamos' (plural, 'nosotros') no se reconocía —
+    solo se comparaba contra 'acepto' (singular, 'yo') como substring, y
+    'acepto' NO es substring de 'aceptamos' (difieren en la 6a letra). El bot
+    repetía la pregunta de Habeas Data en bucle aunque el cliente ya había
+    aceptado."""
+    assert interpretar_consentimiento("si aceptamos") is True
+    assert interpretar_consentimiento("si, aceptamos") is True
+    assert interpretar_consentimiento("aceptamos") is True
+    assert interpretar_consentimiento("autorizamos el tratamiento") is True
+    assert interpretar_consentimiento("no aceptamos") is False
+    assert interpretar_consentimiento("no, no aceptamos") is False
+
+
 def test_interpretar_consentimiento_no_acepta_ambiguos_ni_rechazos():
     # Nunca acepta por error: lo ambiguo queda en None (el gate re-pregunta) y
     # los rechazos, aunque contengan un "sí" adentro, se leen como rechazo.

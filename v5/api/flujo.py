@@ -183,10 +183,14 @@ def interpretar_consentimiento(texto: str) -> bool | None:
         return False
     if n in _ACEPTA or n.startswith("acept"):
         return True
-    # Frases un poco más largas: "sí, acepto el tratamiento"
+    # Frases un poco más largas: "sí, acepto el tratamiento", "sí aceptamos".
+    # El stem "acept" (no solo "acepto") cubre las conjugaciones — "aceptamos"
+    # no es substring de "acepto" (difieren en la 6a letra), así que un
+    # cliente que escribía "si aceptamos" no quedaba reconocido y el bot
+    # repetía la pregunta de Habeas Data en bucle.
     if "no acept" in n or "no autoriz" in n:
         return False
-    if "acepto" in n or "autorizo" in n:
+    if "acept" in n or "autoriz" in n:
         return True
     return None
 
