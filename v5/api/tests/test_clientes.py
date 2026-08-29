@@ -433,6 +433,25 @@ def test_gate_nit_confirma_nuevo_arranca_registro(backend):
     assert cliente.confirmar_nuevo is False
 
 
+def test_gate_nit_confirmar_nuevo_reconoce_negacion_coloquial(backend):
+    """Bug reportado: al preguntar '¿es cliente nuevo?', respuestas como
+    'nope' o 'para nada, no soy cliente nuevo' no se reconocían (esa
+    pregunta reusaba interpretar_consentimiento, pensado para '¿acepta el
+    tratamiento de datos?' — esas frases no contienen 'acepto'/'autorizo')
+    y el bot repetía la pregunta sin salida."""
+    cliente = Cliente(canal="telegram", chat_id="405", telefono="3001115556")
+    gate_consentimiento(backend, cliente, "Acepto")
+    identificar(backend, cliente)
+    gate_identificacion(backend, cliente, "hola")
+    gate_identificacion(backend, cliente, "nit")
+    gate_nit(backend, cliente, "1234567890")
+    assert cliente.confirmar_nuevo is True
+
+    r = gate_nit(backend, cliente, "para nada no soy cliente nuevo")
+    assert cliente.confirmar_nuevo is False
+    assert r.texto == MENSAJE_PEDIR_TIPO_DOCUMENTO
+
+
 def test_gate_nit_no_es_nuevo_deja_reintentar(backend):
     """Si dice que NO es cliente nuevo, se le deja reintentar (era un typo)
     en vez de forzarlo a un registro que no le corresponde — y se reinicia

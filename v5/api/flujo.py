@@ -160,7 +160,7 @@ _ACEPTA = frozenset({
 _RECHAZA = frozenset({
     "no acepto", "no", "rechazo", "no autorizo", "no quiero", "nunca",
     "nel", "negativo", "para nada", "no gracias", "no senor", "jamas",
-    "no deseo", "no estoy de acuerdo",
+    "no deseo", "no estoy de acuerdo", "nope", "no no", "nah",
 })
 
 
@@ -192,6 +192,29 @@ def interpretar_consentimiento(texto: str) -> bool | None:
         return False
     if "acept" in n or "autoriz" in n:
         return True
+    return None
+
+
+def interpretar_si_no(texto: str) -> bool | None:
+    """Sí/no genérico para confirmaciones que NO son Habeas Data (ej. '¿es
+    cliente nuevo?'). Reusa el mismo vocabulario coloquial de
+    interpretar_consentimiento, pero sin su fallback "acepto/autorizo"
+    (específico de esa pregunta) — en su lugar reconoce una negación/
+    afirmación clara dentro de una frase más larga.
+
+    Bug reportado: confirmar_nuevo reusaba interpretar_consentimiento tal
+    cual, así que "nope" o "para nada, no soy cliente nuevo" no calzaban con
+    nada de esa lista (pensada para "acepto"/"autorizo") y quedaban en None
+    — el bot repetía la pregunta sin salida."""
+    n = _normalizar(texto)
+    if not n:
+        return None
+    if n in _RECHAZA or n.startswith("no "):
+        return False
+    if n in _ACEPTA or n.startswith("si "):
+        return True
+    if any(neg in n for neg in ("no soy", "no es", "para nada")):
+        return False
     return None
 
 
@@ -453,7 +476,7 @@ def gate_nit(
     no hay ambigüedad sobre si es nuevo).
     """
     if cliente.confirmar_nuevo:
-        decision = interpretar_consentimiento(texto_usuario)
+        decision = interpretar_si_no(texto_usuario)
         if decision is True:
             cliente.confirmar_nuevo = False
             cliente.esperando_nit = False
