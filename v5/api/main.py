@@ -337,6 +337,45 @@ _FRASES_CONFIRMACION_PEDIDO = (
 )
 
 
+# Frases que afirman haber (re)generado o (re)enviado el código de 2FA. Igual
+# alucinación que _FRASES_CONFIRMACION_PEDIDO, mismo síntoma real en
+# producción: no existía ninguna herramienta para reenviar el código (solo
+# verificar_codigo_2fa), así que el modelo respondía "le acabo de generar
+# otro código" sin que nada se disparara — el cliente esperaba un correo que
+# nunca salió. Ahora reenviar_codigo_2fa existe (ver herramientas/
+# seguridad.py) y SIEMPRE deja su nombre en herramientas_usadas cuando corre
+# — de verdad envió o de verdad falló, nunca en silencio.
+_FRASES_REENVIO_CODIGO = (
+    "otro código", "un código nuevo", "nuevo código", "código nuevo",
+    "genere otro código", "genero otro código", "envié el código",
+    "envie el código", "envío el código", "envio el código",
+)
+
+
+def _corregir_reenvio_codigo_no_enviado(texto: str, herramientas_usadas: list[str]) -> str:
+    """Si el texto suena a que se mandó un código de verificación nuevo pero
+    reenviar_codigo_2fa no corrió en este turno, se reemplaza por un mensaje
+    honesto en vez de dejar al cliente esperando un correo que nunca sale.
+
+    Las frases exigen la palabra 'código' explícita — 'reenv' solo no basta:
+    el bot también dice "¿le reenvío la autorización de Habeas Data?" y "le
+    reenvío la factura", que no tienen nada que ver con el 2FA y no deben
+    tocarse."""
+    bajo = texto.lower()
+    if not any(frase in bajo for frase in _FRASES_REENVIO_CODIGO):
+        return texto
+    if "reenviar_codigo_2fa" in herramientas_usadas:
+        return texto
+    log.warning(
+        "Respuesta corregida: el modelo afirmó haber reenviado el código 2FA "
+        "sin llamar a reenviar_codigo_2fa (posible modo degradado del rotador)."
+    )
+    return (
+        "Disculpe, tuve un problema técnico y no logré generar el código "
+        "nuevo. ¿Me confirma que sigue con el pedido para intentarlo de nuevo?"
+    )
+
+
 def _corregir_pedido_no_registrado(texto: str, avisos: list) -> str:
     """Si el texto suena a pedido confirmado pero ningún aviso de este turno
     fue un documento real (el comprobante que solo sale de un
@@ -663,6 +702,9 @@ async def chat(
     resultado.texto = _corregir_afirmacion_falsa_de_pago(resultado.texto, backend, telefono)
     resultado.texto = _quitar_urls_inventadas(resultado.texto)
     resultado.texto = _corregir_pedido_no_registrado(resultado.texto, avisos)
+    resultado.texto = _corregir_reenvio_codigo_no_enviado(
+        resultado.texto, resultado.herramientas_usadas
+    )
 
     tocar_perfil(backend, cliente)
 
@@ -809,8 +851,8 @@ async def pagos_webhook(request: Request):
             Mensaje(
                 canal=pedido.canal, destino=pedido.destino, tipo="texto",
                 texto=(
-                    f"Recibí un abono de {_config.moneda}{monto_evento:g} para el pedido "
-                    f"{pedido.pedido_id}. Le falta {_config.moneda}{pedido.saldo_pendiente:g} "
+                    f"Recibí un abono de {_config.moneda}{monto_evento:,.0f} para el pedido "
+                    f"{pedido.pedido_id}. Le falta {_config.moneda}{pedido.saldo_pendiente:,.0f} "
                     "para completar el pago."
                 ),
             )
@@ -831,8 +873,8 @@ async def pagos_webhook(request: Request):
             Mensaje(
                 canal=pedido.canal, destino=pedido.destino, tipo="texto",
                 texto=(
-                    f"Recibí {_config.moneda}{total_confirmado:g} por el pedido "
-                    f"{pedido.pedido_id}, que suma {_config.moneda}{excedente:g} de más. "
+                    f"Recibí {_config.moneda}{total_confirmado:,.0f} por el pedido "
+                    f"{pedido.pedido_id}, que suma {_config.moneda}{excedente:,.0f} de más. "
                     f"Nuestra área de Cartera ({_config.cartera_telefono}) lo contacta "
                     "para reintegrarle el excedente o dejarlo a favor."
                 ),
@@ -845,9 +887,9 @@ async def pagos_webhook(request: Request):
                     destino=_config.vendedor_destino, tipo="texto",
                     texto=(
                         f"⚠️ SOBREPAGO en pedido {pedido.pedido_id}: pagó "
-                        f"{_config.moneda}{total_confirmado:g} sobre un total de "
-                        f"{_config.moneda}{pedido.total:g} "
-                        f"(+{_config.moneda}{excedente:g}). Conciliar con Cartera."
+                        f"{_config.moneda}{total_confirmado:,.0f} sobre un total de "
+                        f"{_config.moneda}{pedido.total:,.0f} "
+                        f"(+{_config.moneda}{excedente:,.0f}). Conciliar con Cartera."
                     ),
                 )
             )
@@ -900,7 +942,7 @@ async def pagos_pendientes(x_api_key: str | None = Header(default=None)):
                 "telefono": p.telefono,
                 "estado": p.estado.value,
                 "detalle": "\n".join(f"{l.qty} x {l.name}" for l in p.lineas),
-                "total": f"{p.total:g}",
+                "total": f"{p.total:,.0f}",
                 "moneda": moneda,
             }
             for p in pedidos

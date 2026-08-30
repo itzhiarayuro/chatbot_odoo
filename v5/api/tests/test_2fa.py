@@ -6,7 +6,7 @@ from ..backends.memoria import BackendMemoria
 from ..ciclo import procesar_pago
 from ..herramientas.pedidos import EntradaRegistrarPedido, ItemPedido, _registrar_pedido
 from ..herramientas.registro import Contexto
-from ..herramientas.seguridad import EntradaVerificarOTP, _verificar
+from ..herramientas.seguridad import EntradaReenviarOTP, EntradaVerificarOTP, _reenviar, _verificar
 from ..modelos import Cliente, EstadoPedido, Producto, ahora
 
 
@@ -187,3 +187,73 @@ async def test_verificar_sin_cliente_persistido_no_falla(config, monkeypatch):
     assert actualizado.estado == EstadoPedido.FACTURADO
     assert actualizado.despachado is True
     assert llamadas == []
+
+
+def test_reenviar_codigo_genera_uno_nuevo_y_confirma_envio(config, monkeypatch):
+    """Caso feliz: el código anterior venció, reenviar_codigo_2fa genera uno
+    nuevo, lo guarda y confirma que salió — solo si el envío real fue True."""
+    from ..herramientas import seguridad
+
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    _registrar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+    pedido = backend.listar_pedidos()[0]
+    codigo_viejo = pedido.dosfa_codigo
+
+    monkeypatch.setattr(seguridad, "enviar_codigo", lambda *a, **k: True)
+    texto = _reenviar(EntradaReenviarOTP(), ctx)
+
+    assert "enviado" in texto.lower()
+    actualizado = backend.obtener_pedido(pedido.pedido_id)
+    assert actualizado.dosfa_codigo != codigo_viejo
+    assert len(actualizado.dosfa_codigo) == 6
+    assert actualizado.dosfa_intentos == 0
+
+
+def test_reenviar_codigo_no_miente_si_el_envio_falla(config, monkeypatch):
+    """Si enviar_codigo devuelve False (SMTP caído, sin credenciales), el
+    texto NUNCA puede decir que se mandó — es justo la alucinación que este
+    tool existe para evitar."""
+    from ..herramientas import seguridad
+
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    _registrar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+
+    monkeypatch.setattr(seguridad, "enviar_codigo", lambda *a, **k: False)
+    texto = _reenviar(EntradaReenviarOTP(), ctx)
+
+    assert "no le digas" in texto.lower() or "falló" in texto.lower()
+    assert "enviado" not in texto.lower()
+
+
+def test_reenviar_codigo_sin_correo_no_intenta_enviar(config):
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="")
+    _registrar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+
+    texto = _reenviar(EntradaReenviarOTP(), ctx)
+    assert "correo" in texto.lower()
+
+
+@pytest.mark.asyncio
+async def test_reenviar_codigo_pedido_ya_verificado(config, monkeypatch):
+    from ..herramientas import seguridad
+
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    _registrar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+    pedido = backend.listar_pedidos()[0]
+    await _verificar(EntradaVerificarOTP(codigo=pedido.dosfa_codigo), ctx)
+
+    monkeypatch.setattr(seguridad, "enviar_codigo", lambda *a, **k: True)
+    texto = _reenviar(EntradaReenviarOTP(), ctx)
+    assert "ya estaba verificado" in texto.lower()

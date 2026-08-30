@@ -150,7 +150,7 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
                     tipo="texto",
                     texto=(
                         f"Pago por revisar del pedido {pedido.pedido_id} "
-                        f"({pedido.telefono}) por {config.moneda}{pedido.total:g}."
+                        f"({pedido.telefono}) por {config.moneda}{pedido.total:,.0f}."
                     ),
                 )
             )
@@ -187,7 +187,7 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
                     tipo="texto",
                     texto=(
                         f"💰 Pedido {pedido.pedido_id} pagado ({pedido.cliente}, "
-                        f"{config.moneda}{pedido.total:g}) — falta 2FA para "
+                        f"{config.moneda}{pedido.total:,.0f}) — falta 2FA para "
                         "facturar y despachar."
                     ),
                 )
@@ -218,7 +218,7 @@ async def facturar_y_notificar(config: Config, backend: Backend, pedido: Pedido)
             tipo="documento",
             texto=(
                 f"¡Pago confirmado! Acá va su factura {numero} por "
-                f"{config.moneda}{pedido.total_con_iva(config.iva_pct):g}."
+                f"{config.moneda}{pedido.total_con_iva(config.iva_pct):,.0f}."
             ),
             archivo_b64=base64.b64encode(pdf).decode("ascii"),
             archivo_nombre=nombre,
@@ -249,7 +249,7 @@ async def facturar_y_notificar(config: Config, backend: Backend, pedido: Pedido)
                 tipo="texto",
                 texto=(
                     f"✅ Pedido {pedido.pedido_id} pagado y facturado ({numero}). "
-                    f"{pedido.cliente} — {config.moneda}{pedido.total:g}, {estado_txt}."
+                    f"{pedido.cliente} — {config.moneda}{pedido.total:,.0f}, {estado_txt}."
                 ),
             )
         )

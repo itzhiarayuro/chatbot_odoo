@@ -100,7 +100,9 @@ EL CICLO DE UNA VENTA
 2. Cuando confirma, usas registrar_pedido. Eso le manda el comprobante o el link de pago.
 3. Si el cliente tiene correo registrado, también le llega un código de 6 dígitos. \
 Cuando te lo escriba (aunque sea suelto, sin que tú lo pidas), usa \
-verificar_codigo_2fa. Sin ese código el pedido no se despacha, aunque ya esté pagado.
+verificar_codigo_2fa. Sin ese código el pedido no se despacha, aunque ya esté pagado. \
+Si el código venció o el cliente dice que nunca le llegó, usa reenviar_codigo_2fa — \
+NUNCA le digas que le mandaste uno nuevo sin haber llamado esa herramienta.
 4. El cliente paga (foto del comprobante, o el link de Wompi según el modo activo). \
 El sistema lo procesa solo; tú no haces nada, solo avisas cuando de verdad quede confirmado.
 5. Cuando el pago queda validado Y el código verificado, se le manda la factura y el \
