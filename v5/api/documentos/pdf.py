@@ -167,8 +167,8 @@ def generar(datos: DatosDocumento) -> bytes:
         lienzo.texto(MARGEN, 9, "F1", linea.referencia)
         lienzo.texto(140, 9, "F1", str(linea.descripcion)[:34], y=lienzo.y)
         lienzo.texto(370, 9, "F1", linea.cantidad, y=lienzo.y)
-        lienzo.texto(420, 9, "F1", f"{datos.moneda}{linea.precio:g}", y=lienzo.y)
-        lienzo.texto(495, 9, "F1", f"{datos.moneda}{linea.subtotal:g}", y=lienzo.y)
+        lienzo.texto(420, 9, "F1", f"{datos.moneda}{linea.precio:,.0f}", y=lienzo.y)
+        lienzo.texto(495, 9, "F1", f"{datos.moneda}{linea.subtotal:,.0f}", y=lienzo.y)
         lienzo.bajar(15)
         en_pagina += 1
 
@@ -179,15 +179,15 @@ def generar(datos: DatosDocumento) -> bytes:
 
     if datos.iva_pct:
         iva = round(subtotal * datos.iva_pct / 100, 2)
-        lienzo.texto(370, 10, "F1", f"Subtotal: {datos.moneda}{subtotal:g}")
+        lienzo.texto(370, 10, "F1", f"Subtotal: {datos.moneda}{subtotal:,.0f}")
         lienzo.bajar(14)
-        lienzo.texto(370, 10, "F1", f"IVA {datos.iva_pct:g}%: {datos.moneda}{iva:g}")
+        lienzo.texto(370, 10, "F1", f"IVA {datos.iva_pct:g}%: {datos.moneda}{iva:,.0f}")
         lienzo.bajar(16)
         total = round(subtotal + iva, 2)
     else:
         total = subtotal
 
-    lienzo.texto(370, 13, "F2", f"TOTAL: {datos.moneda}{total:g}")
+    lienzo.texto(370, 13, "F2", f"TOTAL: {datos.moneda}{total:,.0f}")
     lienzo.bajar(26)
 
     for nota in datos.notas:
