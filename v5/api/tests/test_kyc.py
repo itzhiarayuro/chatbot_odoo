@@ -1,6 +1,6 @@
 """Fase 3: preguntas de seguridad (KYC)."""
 
-from ..flujo import MENSAJE_KYC_FALLIDO, gate_kyc, identificar
+from ..flujo import MENSAJE_KYC_FALLIDO, MENSAJE_KYC_OK, gate_kyc, identificar
 from ..modelos import Cliente, EtapaFlujo, FichaCliente, TipoCliente
 
 
@@ -30,8 +30,37 @@ def test_kyc_respuesta_correcta_desbloquea(backend):
         "ref_ultimo_pedido": cliente.ref_ultimo_pedido,
     }[campo]
     r = gate_kyc(backend, cliente, valor_correcto)
-    assert not r.bloquear
+    # bloquear=True (no False): el gate cierra el turno con una confirmación
+    # limpia, en vez de dejar caer el texto de la respuesta de seguridad
+    # (ej. una placa como "ABC123") crudo al agente de IA libre — ver el bug
+    # de seguridad real de abajo.
+    assert r.bloquear
+    assert r.texto == MENSAJE_KYC_OK
     assert cliente.kyc_verificado
+
+
+def test_kyc_respuesta_correcta_no_se_cuela_al_agente_como_mensaje_libre(backend):
+    """Bug de seguridad real reportado en producción: gate_kyc validaba bien
+    la placa (nunca sobrescribía cliente.placa, nunca dejaba pasar una placa
+    incorrecta), pero al acertar devolvía bloquear=False — como es el ÚLTIMO
+    gate determinista antes del agente, el mismo texto de la respuesta de
+    seguridad ('ABC123') caía crudo al modelo de lenguaje en el mismo turno,
+    que lo interpretaba como una consulta de producto ('no tengo el ABC123
+    exacto...') o como dato de vehículo a guardar en el perfil. El fix es que
+    el gate corte el turno ahí mismo — de vuelta hacia el llamador (main.py)
+    esto se traduce en bloquear=True, así que /chat nunca invoca al agente
+    con ese texto."""
+    cliente = _cliente_carlos_en_asesoria(backend)
+    cliente.kyc_campo_pendiente = "placa"
+    placa_real = cliente.placa
+
+    r = gate_kyc(backend, cliente, placa_real)
+    assert r.bloquear, (
+        "gate_kyc debe bloquear el turno tras una validación exitosa, para "
+        "que /chat nunca reenvíe la respuesta de seguridad al agente de IA "
+        "libre como si fuera un mensaje normal del cliente"
+    )
+    assert cliente.placa == placa_real  # nunca se sobrescribe con la respuesta dada
 
 
 def test_kyc_respuesta_incorrecta_reintenta(backend):

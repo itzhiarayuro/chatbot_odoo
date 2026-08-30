@@ -598,6 +598,8 @@ MENSAJE_KYC_FALLIDO = (
     "asesor humano que lo verifica por otro medio. Un momento."
 )
 
+MENSAJE_KYC_OK = "Gracias. Su identidad fue validada correctamente. ¿En qué le puedo ayudar?"
+
 
 def _campos_kyc_disponibles(cliente: Cliente) -> dict[str, str]:
     crudos = {
@@ -652,7 +654,18 @@ def gate_kyc(backend: Backend, cliente: Cliente, texto_usuario: str) -> Resultad
         cliente.kyc_verificado = True
         cliente.kyc_campo_pendiente = ""
         cliente.kyc_intentos = 0
-        return ResultadoGate(bloquear=False, cliente=cliente)
+        # bloquear=True (no False): gate_kyc es el ÚLTIMO filtro determinista
+        # antes del agente de IA libre. Si se dejara pasar bloquear=False, el
+        # mismo texto que el cliente usó para responder la pregunta de
+        # seguridad ("ABC123") caería crudo al agente en este mismo turno —
+        # que no tiene forma de saber que ya cumplió su propósito y lo
+        # interpreta como mensaje normal (búsqueda de producto, "actualizar
+        # perfil" con esa placa como si fuera dato del vehículo, etc.). Se
+        # corta el turno acá con una confirmación limpia: la respuesta real
+        # del cliente al mensaje anterior a la pregunta de seguridad, si la
+        # había, se pierde — pero es preferible a filtrar la respuesta de
+        # seguridad al modelo de lenguaje.
+        return ResultadoGate(bloquear=True, texto=MENSAJE_KYC_OK, cliente=cliente)
 
     cliente.kyc_intentos += 1
     if cliente.kyc_intentos >= _MAX_INTENTOS_KYC:
