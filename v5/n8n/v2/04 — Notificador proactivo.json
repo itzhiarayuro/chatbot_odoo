@@ -1,0 +1,118 @@
+{
+  "name": "04 — Notificador proactivo",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "notificar-v5",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c8d07d9c-1b88-4869-9b18-31b995e117de",
+      "name": "Webhook — notificar",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "api-notificar-proactivo"
+    },
+    {
+      "parameters": {
+        "jsCode": "// La API nos envía un Mensaje. Lo reempaquetamos para el flujo 02.\nconst m = $input.first().json.body;\nreturn [{ json: m }];"
+      },
+      "id": "d55499e6-abc9-487b-8e5d-31ecb7416e8f",
+      "name": "Reempaquetar mensaje",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://demo-odoo-dispartes.app.n8n.cloud/webhook/enviar-mensaje-v5",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: $json }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "dae47910-3121-4d56-949a-e9d7411e03e2",
+      "name": "Llamar flujo 02",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\":true}",
+        "options": {}
+      },
+      "id": "e8727840-f493-4d7a-b78a-5e6259b1b7e0",
+      "name": "Responder OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        672,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook — notificar": {
+      "main": [
+        [
+          {
+            "node": "Reempaquetar mensaje",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reempaquetar mensaje": {
+      "main": [
+        [
+          {
+            "node": "Llamar flujo 02",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Llamar flujo 02": {
+      "main": [
+        [
+          {
+            "node": "Responder OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "versionId": "2dbf4777-91a6-44b1-a112-63f213fd204a",
+  "meta": {
+    "instanceId": "03806a45f51574302048f0ad92353fffb2a3be10bd834b9d726c50f8d3338eda"
+  },
+  "nodeGroups": [],
+  "id": "DYWS23XPRtnuC2RD",
+  "tags": []
+}

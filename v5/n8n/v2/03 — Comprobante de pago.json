@@ -1,0 +1,219 @@
+{
+  "name": "03 — Comprobante de pago",
+  "nodes": [
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.message?.photo }}",
+              "rightValue": "",
+              "operator": {
+                "type": "object",
+                "operation": "exists"
+              }
+            }
+          ],
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          }
+        },
+        "options": {}
+      },
+      "id": "9d6559c1-bc00-4207-8d40-db2d120ff837",
+      "name": "¿Es foto?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [
+        -224,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "fileId": "={{ ($json.message?.photo || []).slice(-1)[0]?.file_id }}",
+        "additionalFields": {}
+      },
+      "id": "f4710001-2b58-4a3f-89cc-e8eaa7d09e49",
+      "name": "Obtener archivo",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "dd2b1ac0-7e51-4cb1-9a31-691b70516052",
+      "credentials": {
+        "telegramApi": {
+          "id": "ZYGndPXK6hl848Fi",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://api.telegram.org/file/bot{{ $credentials.telegramApi.accessToken }}/{{ $json.result.file_path }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "1fbaf10b-1a60-4fb5-bc5d-9d6125ebd220",
+      "name": "Descargar imagen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const img = $input.first().binary?.data;\nconst from = $('Telegram Trigger — foto').first().json.message?.from || {};\nreturn [{\n  json: {\n    telefono: String(from.id || \"\"),\n    imagen_b64: img ? img.data : \"\",\n    canal: \"telegram\",\n    referencia: \"\"\n  }\n}];"
+      },
+      "id": "2cee27fa-b73c-40b0-b951-c72c1aeb5d6e",
+      "name": "Armar payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.API_URL }}/pagos/comprobante",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.API_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "b4bde763-3117-4ff7-99e5-ebdb7f2ae75a",
+      "name": "POST /pagos/comprobante",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        -416,
+        96
+      ],
+      "id": "a1e685e6-08ce-497b-859a-7eaf2d81997b",
+      "name": "Telegram Trigger — foto",
+      "webhookId": "e338a1e1-ca13-4657-8dea-0bed9126d6a9",
+      "credentials": {
+        "telegramApi": {
+          "id": "ZYGndPXK6hl848Fi",
+          "name": "Telegram account 2"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "¿Es foto?": {
+      "main": [
+        [
+          {
+            "node": "Obtener archivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Obtener archivo": {
+      "main": [
+        [
+          {
+            "node": "Descargar imagen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Descargar imagen": {
+      "main": [
+        [
+          {
+            "node": "Armar payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Armar payload": {
+      "main": [
+        [
+          {
+            "node": "POST /pagos/comprobante",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger — foto": {
+      "main": [
+        [
+          {
+            "node": "¿Es foto?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "versionId": "91c466fb-6eef-4b25-92fb-1db5dad9f427",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "03806a45f51574302048f0ad92353fffb2a3be10bd834b9d726c50f8d3338eda"
+  },
+  "nodeGroups": [],
+  "id": "fqzwNncLJFhEI20Y",
+  "tags": []
+}

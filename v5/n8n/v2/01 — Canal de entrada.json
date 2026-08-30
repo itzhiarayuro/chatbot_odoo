@@ -1,0 +1,387 @@
+{
+  "name": "01 — Canal de entrada",
+  "nodes": [
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "tiene-foto",
+              "leftValue": "={{ $('Telegram Trigger').item.json.message?.photo }}",
+              "rightValue": "",
+              "operator": {
+                "type": "array",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "40c90070-1701-4ab0-a925-58f21639c128",
+      "name": "¿Trae foto?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [
+        -224,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "fileId": "={{ ($('Telegram Trigger').item.json.message?.photo || []).slice(-1)[0]?.file_id }}",
+        "additionalFields": {}
+      },
+      "id": "47847703-f8b6-4589-9066-00b810c7d3b1",
+      "name": "Obtener archivo Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "cf81de52-ddc2-4f96-9ee7-889e86c93b42",
+      "credentials": {
+        "telegramApi": {
+          "id": "ZYGndPXK6hl848Fi",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://api.telegram.org/file/bot8925284749:AAFtxwvGWy8sI7-7DP4lH4tFvwZdxQAknyI/{{ $json.result.file_path }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "b94eceb4-d4c7-4589-a6d1-a49297772efc",
+      "name": "Descargar foto",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const foto = $input.first().binary?.data;\nconst base = $('Normalizar mensaje').first().json;\nreturn [{\n  json: {\n    ...base,\n    imagen_b64: foto ? Buffer.from(foto.data, 'base64').toString('base64') : null\n  }\n}];"
+      },
+      "id": "300ad121-d287-4eba-b9d6-fb6b0e10726f",
+      "name": "Adjuntar foto al payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://chatbot-odoo-v5-825578762516.us-central1.run.app/chat",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpTemplatedCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "c12128a1-afc9-419f-bdad-f8a4f8021fd8",
+      "name": "POST /chat",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        112
+      ],
+      "credentials": {
+        "httpTemplatedCustomAuth": {
+          "id": "OHNJMh2pvd2Y5nWI",
+          "name": "API Odoo x-api-key (david)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.pedir_telefono }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          }
+        },
+        "options": {}
+      },
+      "id": "0e81eb14-11bf-48ab-8cc0-1b2b76611814",
+      "name": "¿Pedir teléfono?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [
+        880,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Normalizar mensaje').first().json.chat_id }}",
+        "text": "={{ $json.respuesta }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "80c3477a-9375-427a-91ba-856a81d32219",
+      "name": "Pedir contacto Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1104,
+        0
+      ],
+      "webhookId": "29ad6e59-49f0-4184-ade7-0a39fd1d4810",
+      "credentials": {
+        "telegramApi": {
+          "id": "ZYGndPXK6hl848Fi",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Normalizar mensaje').first().json.chat_id }}",
+        "text": "={{ $json.respuesta }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "55fda6fb-4ff3-4380-ae87-42189cdb805e",
+      "name": "Enviar respuesta Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1104,
+        208
+      ],
+      "webhookId": "23b091a7-7270-484e-aaa8-1cf5570fc5ad",
+      "credentials": {
+        "telegramApi": {
+          "id": "ZYGndPXK6hl848Fi",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        -656,
+        112
+      ],
+      "id": "0804cbb5-e5c4-4372-bb1a-7ecd11e94dd8",
+      "name": "Telegram Trigger",
+      "webhookId": "e5dfb878-c0b8-438c-88df-c9d92b3e4c19",
+      "credentials": {
+        "telegramApi": {
+          "id": "ZYGndPXK6hl848Fi",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "telefono",
+              "type": "string",
+              "value": "={{ String(($json.message || $json.channel_post || {}).from?.id || \"\") }}"
+            },
+            {
+              "id": "2",
+              "name": "chat_id",
+              "type": "string",
+              "value": "={{ String((($json.message || $json.channel_post || {}).chat?.id) || (($json.message || $json.channel_post || {}).from?.id) || \"\") }}"
+            },
+            {
+              "id": "3",
+              "name": "canal",
+              "type": "string",
+              "value": "telegram"
+            },
+            {
+              "id": "4",
+              "name": "texto",
+              "type": "string",
+              "value": "={{ ($json.message || $json.channel_post || {}).text || ($json.message || $json.channel_post || {}).caption || \"\" }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8502bcfc-bcc9-4d87-9d02-456b0fe40c9d",
+      "name": "Normalizar mensaje",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        -448,
+        112
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "¿Trae foto?": {
+      "main": [
+        [
+          {
+            "node": "Obtener archivo Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "POST /chat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Obtener archivo Telegram": {
+      "main": [
+        [
+          {
+            "node": "Descargar foto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Descargar foto": {
+      "main": [
+        [
+          {
+            "node": "Adjuntar foto al payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Adjuntar foto al payload": {
+      "main": [
+        [
+          {
+            "node": "POST /chat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /chat": {
+      "main": [
+        [
+          {
+            "node": "¿Pedir teléfono?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Pedir teléfono?": {
+      "main": [
+        [
+          {
+            "node": "Pedir contacto Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Enviar respuesta Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalizar mensaje",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar mensaje": {
+      "main": [
+        [
+          {
+            "node": "¿Trae foto?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "versionId": "5de34a45-1124-435a-bda8-e5b05b51b360",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "aiBuilderAssisted": true,
+    "builderVariant": "mcp",
+    "instanceId": "03806a45f51574302048f0ad92353fffb2a3be10bd834b9d726c50f8d3338eda"
+  },
+  "nodeGroups": [],
+  "id": "QJcXIHXou7Wwok9h",
+  "tags": []
+}

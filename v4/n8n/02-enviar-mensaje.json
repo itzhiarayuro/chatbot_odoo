@@ -70,10 +70,23 @@
     },
     {
       "parameters": {
+        "operation": "toBinary",
+        "sourceProperty": "body.archivo_b64",
+        "options": {}
+      },
+      "id": "telegram-doc-binario",
+      "name": "Convert to File",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [900, 280]
+    },
+    {
+      "parameters": {
         "resource": "message",
         "operation": "sendDocument",
         "chatId": "={{ $('Webhook entrada').first().json.body.destino }}",
-        "binaryData": false,
+        "binaryData": true,
+        "binaryPropertyName": "data",
         "fileName": "={{ $('Webhook entrada').first().json.body.archivo_nombre }}",
         "additionalFields": {
           "caption": "={{ $('Webhook entrada').first().json.body.texto }}"
@@ -83,7 +96,7 @@
       "name": "Telegram — Documento",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
-      "position": [900, 280],
+      "position": [1100, 280],
       "credentials": {
         "telegramApi": { "id": "1", "name": "Telegram Bot" }
       }
@@ -149,8 +162,11 @@
     "¿Texto o documento? (Telegram)": {
       "main": [
         [{ "node": "Telegram — Texto", "type": "main", "index": 0 }],
-        [{ "node": "Telegram — Documento", "type": "main", "index": 0 }]
+        [{ "node": "Convert to File", "type": "main", "index": 0 }]
       ]
+    },
+    "Convert to File": {
+      "main": [[{ "node": "Telegram — Documento", "type": "main", "index": 0 }]]
     },
     "¿Texto o documento? (WhatsApp)": {
       "main": [
