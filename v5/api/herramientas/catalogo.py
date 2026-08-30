@@ -265,6 +265,23 @@ def _modelo_coincide(producto: Producto, filtro: str) -> bool:
     return bool(tokens_modelo) and tokens_modelo <= tokens_nombre
 
 
+def _categoria_coincide(producto: Producto, filtro: str) -> bool:
+    """Mismo problema que _modelo_coincide y misma solución: en catálogos
+    reales la columna `categoria` puede venir vacía en TODA la hoja (export
+    mínimo del cliente, sin esa columna), mientras el tipo de repuesto sigue
+    escrito en el nombre ('INYECTOR GAS...', 'PASTILLAS DE FRENO...'). Si se
+    exige solo la columna, una categoría inferida por el modelo (ej.
+    'Inyectores') excluye TODO el catálogo aunque haya stock real — el mismo
+    falso negativo que ya se corrigió para modelo."""
+    if not normalizar(filtro):
+        return True
+    if _coincide_campo(producto.categoria, filtro):
+        return True
+    tokens_filtro = set(_tokens(filtro))
+    tokens_nombre = set(_tokens(producto.name))
+    return bool(tokens_filtro) and tokens_filtro <= tokens_nombre
+
+
 def _rango_anio(producto: Producto) -> tuple[int, int]:
     """(anio_desde, anio_hasta) del producto: la columna si la trae, si no,
     inferido en vivo del `name` (mismos años que ya escribe/escribiría
@@ -297,7 +314,7 @@ def _filtrar_por_vehiculo(
         p for p in productos
         if _coincide_campo(p.marca, marca)
         and _modelo_coincide(p, modelo)
-        and _coincide_campo(p.categoria, categoria)
+        and _categoria_coincide(p, categoria)
         and _anio_coincide(p, anio)
     ]
 
