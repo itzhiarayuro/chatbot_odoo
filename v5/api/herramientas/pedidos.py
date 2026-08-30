@@ -153,7 +153,7 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         return (
             f"Ya existe el pedido {duplicado.pedido_id} con exactamente estas mismas "
             f"referencias y cantidades, pendiente de pago ({ctx.config.moneda}"
-            f"{duplicado.total:g}). No se creó uno nuevo — no hace falta volver a llamar "
+            f"{duplicado.total:,.0f}). No se creó uno nuevo — no hace falta volver a llamar "
             "a registrar_pedido para esto. Dile al cliente que ya está registrado y, si "
             "todavía no ha pagado, recuérdale cómo hacerlo; si preguntaba otra cosa "
             "(como que le reenvíes la factura), respóndele eso en vez de repetir el registro."
@@ -225,11 +225,11 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
     # Desglose del total: solo se muestra el renglón de flete si de verdad hubo.
     if pedido.flete > 0:
         desglose = (
-            f"Subtotal {config.moneda}{pedido.subtotal:g} + Flete "
-            f"{config.moneda}{pedido.flete:g} = Total {config.moneda}{pedido.total:g}"
+            f"Subtotal {config.moneda}{pedido.subtotal:,.0f} + Flete "
+            f"{config.moneda}{pedido.flete:,.0f} = Total {config.moneda}{pedido.total:,.0f}"
         )
     else:
-        desglose = f"Total {config.moneda}{pedido.total:g}"
+        desglose = f"Total {config.moneda}{pedido.total:,.0f}"
 
     if config.pago == "wompi":
         link = generar_link(config, pedido.pedido_id, pedido.total)
@@ -263,7 +263,7 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
                 destino=ctx.destino,
                 tipo="texto",
                 texto=(
-                    f"Pedido {numero} registrado — Total {config.moneda}{pedido.total:g}. "
+                    f"Pedido {numero} registrado — Total {config.moneda}{pedido.total:,.0f}. "
                     f"Link de pago (Nequi, PSE o Bancolombia): {link}"
                 ),
             )
@@ -321,12 +321,12 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         )
 
     nota_flete = (
-        f" El total incluye flete de {config.moneda}{pedido.flete:g}."
+        f" El total incluye flete de {config.moneda}{pedido.flete:,.0f}."
         if pedido.flete > 0 else ""
     )
 
     return (
-        f"Pedido {numero} registrado por {config.moneda}{pedido.total:g} ({detalle})."
+        f"Pedido {numero} registrado por {config.moneda}{pedido.total:,.0f} ({detalle})."
         + nota_flete + " "
         + instruccion_pago
         + " No repitas el detalle completo, solo confirma en corto."
@@ -380,7 +380,7 @@ def _consultar_pedido(entrada: EntradaConsultarPedido, ctx: Contexto) -> str:
         f"{l.qty} x {l.name} ({l.default_code})" for l in pedido.lineas
     )
     estado = _ESTADOS_LEGIBLES.get(pedido.estado, pedido.estado.value)
-    partes = [f"Pedido {pedido.pedido_id} ({estado}): {detalle}. Total {moneda}{pedido.total:g}."]
+    partes = [f"Pedido {pedido.pedido_id} ({estado}): {detalle}. Total {moneda}{pedido.total:,.0f}."]
     if pedido.factura_numero:
         partes.append(f"Factura {pedido.factura_numero}.")
     elif pedido.estado == EstadoPedido.PENDIENTE_PAGO and ctx.config.pago == "wompi":
@@ -412,13 +412,13 @@ def _cotizar(entrada: EntradaCotizacion, ctx: Contexto):
         config, numero, ctx.cliente.nombre or ctx.telefono, ctx.telefono, carrito.lineas
     )
 
-    texto = f"Cotización {numero} — Total {config.moneda}{carrito.total:g}"
+    texto = f"Cotización {numero} — Total {config.moneda}{carrito.total:,.0f}"
     if entrada.nota:
         texto += f"\n{entrada.nota}"
 
     return (
         f"Cotización {numero} enviada al cliente en PDF por "
-        f"{config.moneda}{carrito.total:g}. Confírmalo en corto, sin repetir el detalle.",
+        f"{config.moneda}{carrito.total:,.0f}. Confírmalo en corto, sin repetir el detalle.",
         [
             Mensaje(
                 canal=ctx.canal,
