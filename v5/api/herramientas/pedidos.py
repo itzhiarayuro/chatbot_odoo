@@ -251,7 +251,24 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
             "eso no puedo despachar el pedido."
         )
 
-    salientes = [
+    salientes = []
+    if config.pago == "wompi":
+        # El link va SIEMPRE como mensaje de texto plano aparte, nunca solo
+        # dentro de la leyenda del PDF: si el documento no se renderiza bien
+        # (adjunto roto, cliente no lo abre, etc.) el cliente igual recibe
+        # un link que puede tocar directamente.
+        salientes.append(
+            Mensaje(
+                canal=ctx.canal,
+                destino=ctx.destino,
+                tipo="texto",
+                texto=(
+                    f"Pedido {numero} registrado — Total {config.moneda}{pedido.total:g}. "
+                    f"Link de pago (Nequi, PSE o Bancolombia): {link}"
+                ),
+            )
+        )
+    salientes.append(
         Mensaje(
             canal=ctx.canal,
             destino=ctx.destino,
@@ -260,7 +277,7 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
             archivo_b64=base64.b64encode(pdf).decode("ascii"),
             archivo_nombre=nombre,
         )
-    ]
+    )
 
     mapa = enlace_maps(pedido.direccion_entrega) if pedido.direccion_entrega else ""
 
@@ -366,6 +383,11 @@ def _consultar_pedido(entrada: EntradaConsultarPedido, ctx: Contexto) -> str:
     partes = [f"Pedido {pedido.pedido_id} ({estado}): {detalle}. Total {moneda}{pedido.total:g}."]
     if pedido.factura_numero:
         partes.append(f"Factura {pedido.factura_numero}.")
+    elif pedido.estado == EstadoPedido.PENDIENTE_PAGO and ctx.config.pago == "wompi":
+        # El cliente puede pedir el link de nuevo (se perdió, no le llegó,
+        # etc.) — se regenera y se manda el URL real, nunca "ya te lo envié".
+        link = generar_link(ctx.config, pedido.pedido_id, pedido.total)
+        partes.append(f"Link de pago: {link}")
     return " ".join(partes)
 
 
