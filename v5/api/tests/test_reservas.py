@@ -9,6 +9,7 @@ from ..herramientas.catalogo import productos_disponibles
 from ..herramientas.pedidos import EntradaRegistrarPedido, ItemPedido, _registrar_pedido
 from ..herramientas.registro import Contexto
 from ..modelos import Cliente, EstadoPedido, LineaPedido, Pedido, Producto, ahora
+from .conftest import confirmar_pedido
 
 
 def _backend_con_producto(stock=10):
@@ -23,7 +24,7 @@ def test_registrar_pedido_fija_reserva_segun_config(config):
     cliente = Cliente(telefono="3000000123", chat_id="1", canal="telegram")
     ctx = Contexto(config=config, backend=backend, cliente=cliente)
 
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
     pedido = backend.listar_pedidos()[0]

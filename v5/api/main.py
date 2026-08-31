@@ -35,6 +35,7 @@ from .flujo import (
     gate_nit,
     gate_registro,
     identificar,
+    interpretar_si_no,
 )
 from .inventario import inferir_vehiculo
 from .herramientas import todas as todas_las_herramientas
@@ -682,6 +683,10 @@ async def chat(
 
     sistema = construir_sistema(_config, cliente, carrito, perfil=perfil)
     contexto = Contexto(config=_config, backend=backend, cliente=cliente)
+    # El texto CRUDO del cliente, no lo que el LLM decida interpretar — es lo
+    # que registrar_pedido usa para exigir un "sí" determinista antes de
+    # convertir el resumen mostrado en un pedido real (ver herramientas/pedidos.py).
+    contexto.ultima_entrada_afirmativa = interpretar_si_no(body.texto or "") is True
 
     identidad = cliente.identidad if cliente.identificado else (body.chat_id or body.canal)
 

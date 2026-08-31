@@ -237,6 +237,15 @@ class Cliente(BaseModel):
     kyc_intentos: int = 0
     # --- v5 Fase 4: memoria dinámica ------------------------------------------
     perfil_cargado: bool = False
+    # --- v5: candado de confirmación antes de registrar_pedido ---------------
+    # Reportado en pruebas: el bot registraba el pedido con "¿cuánto es?"
+    # (una pregunta, no un "sí") y sin haber mostrado cantidades/total. Ahora
+    # registrar_pedido SIEMPRE muestra un resumen primero y exige un "sí"
+    # explícito sobre ESE resumen exacto (hash de líneas+total) antes de
+    # crear el pedido — si el carrito cambia entre medias, el hash cambia y
+    # se vuelve a pedir confirmación en vez de arrastrar un "sí" viejo.
+    pedido_por_confirmar_hash: str = ""
+    pedido_por_confirmar_resumen: str = ""
 
     @property
     def identificado(self) -> bool:

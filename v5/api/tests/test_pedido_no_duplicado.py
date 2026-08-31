@@ -12,6 +12,7 @@ from ..backends.memoria import BackendMemoria
 from ..herramientas.pedidos import EntradaRegistrarPedido, ItemPedido, _registrar_pedido
 from ..herramientas.registro import Contexto
 from ..modelos import Cliente
+from .conftest import confirmar_pedido
 
 
 def _ctx(config, cliente):
@@ -23,7 +24,7 @@ def test_confirmar_dos_veces_no_crea_dos_pedidos(config):
     ctx = _ctx(config, cliente)
     entrada = EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=2)])
 
-    r1 = _registrar_pedido(entrada, ctx)
+    r1 = confirmar_pedido(entrada, ctx)
     assert isinstance(r1, tuple)  # se registró de verdad
     assert len(ctx.backend.listar_pedidos()) == 1
 
@@ -43,6 +44,11 @@ def test_cuatro_confirmaciones_seguidas_dejan_un_solo_pedido(config):
         ItemPedido(default_code="BAL-NV-01", qty=2),
     ])
 
+    # Las 4 confirmaciones ya vienen con un "sí" (reproduce el caso real: el
+    # cliente ya había confirmado antes del fallo transitorio de la IA). La
+    # primera llamada deja el resumen listo; la segunda lo registra; la
+    # tercera y cuarta las intercepta el candado de duplicado.
+    ctx.ultima_entrada_afirmativa = True
     for _ in range(4):
         _registrar_pedido(entrada, ctx)
 
@@ -59,10 +65,10 @@ def test_pedido_con_lineas_distintas_si_se_registra_aparte(config):
     cliente = Cliente(telefono="3009993333", chat_id="3", canal="telegram")
     ctx = _ctx(config, cliente)
 
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=1)]), ctx
     )
-    r2 = _registrar_pedido(
+    r2 = confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=3)]), ctx
     )
     assert isinstance(r2, tuple)  # cantidad distinta => no es duplicado, sí se registra

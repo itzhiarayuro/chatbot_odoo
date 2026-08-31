@@ -26,6 +26,11 @@ class Contexto:
     cliente: Cliente
     # Mensajes para el vendedor u otros destinatarios que las herramientas generan.
     avisos: list[Mensaje] = field(default_factory=list)
+    # True si el texto CRUDO del cliente en este turno fue un "sí" determinista
+    # (ver flujo.interpretar_si_no) — lo fija main.py antes de correr el
+    # agente. registrar_pedido lo exige para pasar de "aquí está el resumen"
+    # a "pedido creado": una pregunta como "¿cuánto es?" no cuenta.
+    ultima_entrada_afirmativa: bool = False
 
     @property
     def telefono(self) -> str:

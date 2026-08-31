@@ -76,11 +76,19 @@ def _carrito(entrada: EntradaCarrito, ctx: Contexto) -> str:
 
     otras = [l for l in carrito.lineas if l.default_code != producto.default_code]
 
-    if entrada.accion == "quitar" or entrada.qty <= 0:
+    if entrada.accion == "quitar":
         carrito.lineas = otras
         carrito.actualizado_en = ahora()
         ctx.backend.escribir_carrito(carrito)
         return f"Quité {producto.name} del carrito.\n{resumir(carrito, moneda)}"
+
+    # Bug reportado: "dame 10" terminaba registrado como 1 unidad. Una causa
+    # era acá — si el modelo llamaba "agregar" sin pasar qty (o con qty=0),
+    # esto se interpretaba como "quitar" y la cantidad real del cliente se
+    # perdía en silencio. Ahora "agregar" con qty inválida NUNCA borra la
+    # línea: se pide la cantidad explícitamente en vez de adivinar 1 o 0.
+    if entrada.qty <= 0:
+        return f"¿Cuántas unidades de {producto.name} necesita?"
 
     # No se deja apartar más de lo que hay. Se avisa con el número real.
     if entrada.qty > producto.disponible:

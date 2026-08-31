@@ -4,6 +4,7 @@ from ..backends.memoria import BackendMemoria
 from ..herramientas.pedidos import EntradaRegistrarPedido, ItemPedido, _registrar_pedido
 from ..herramientas.registro import Contexto
 from ..modelos import Cliente, TipoCliente
+from .conftest import confirmar_pedido
 
 
 def _ctx(config, cliente):
@@ -30,7 +31,7 @@ def test_credito_dentro_del_cupo_si_registra(config):
                       tipo=TipoCliente.CREDITO, cupo_credito=5_000_000)
     ctx = _ctx(config, cliente)
 
-    resultado = _registrar_pedido(
+    resultado = confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=1)]), ctx
     )
 
@@ -43,7 +44,7 @@ def test_flete_se_suma_al_total(config):
                       tipo=TipoCliente.CONTADO)
     ctx = _ctx(config, cliente)
 
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=2)]), ctx
     )
     pedido = ctx.backend.listar_pedidos()[0]
@@ -58,7 +59,7 @@ def test_cliente_con_condiciones_precio_rebajado_y_bodega_bog(config):
                       cupo_credito=5_000_000, direccion="Cra 15 #85-20, Bogotá")
     ctx = _ctx(config, cliente)
 
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=1)]), ctx
     )
     pedido = ctx.backend.listar_pedidos()[0]
@@ -73,7 +74,7 @@ def test_cliente_sin_condiciones_bodega_por_direccion(config):
                       tipo=TipoCliente.CONTADO, direccion="Av 6N #23-40, Cali, Valle")
     ctx = _ctx(config, cliente)
 
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=1)]), ctx
     )
     pedido = ctx.backend.listar_pedidos()[0]

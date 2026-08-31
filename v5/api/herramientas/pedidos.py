@@ -10,6 +10,7 @@ de lo que faltó.
 from __future__ import annotations
 
 import base64
+import hashlib
 from urllib.parse import quote_plus
 
 from pydantic import BaseModel, Field
@@ -122,6 +123,35 @@ def _mismas_lineas(a: list[LineaPedido], b: list[LineaPedido]) -> bool:
     return {(l.default_code, l.qty) for l in a} == {(l.default_code, l.qty) for l in b}
 
 
+def _hash_confirmacion(lineas: list[LineaPedido], flete: float) -> str:
+    """Hash estable de QUÉ se le va a registrar al cliente (referencias,
+    cantidades y flete). Sirve para saber si el "sí" que acaba de decir el
+    cliente corresponde EXACTAMENTE al resumen que se le mostró la vez
+    anterior, o si el carrito cambió entre medias (otra cantidad, otro
+    producto) y hay que volver a mostrarle el resumen y pedir confirmación
+    de nuevo en vez de arrastrar un "sí" que ya no aplica a esto."""
+    partes = sorted(f"{l.default_code}:{l.qty}" for l in lineas)
+    partes.append(f"flete:{flete:.2f}")
+    return hashlib.sha256("|".join(partes).encode("utf-8")).hexdigest()
+
+
+def _texto_resumen(config, lineas: list[LineaPedido], flete: float) -> str:
+    detalle = "\n".join(
+        f"{l.qty} x {l.name} a {config.moneda}{l.precio_unitario:,.0f} = "
+        f"{config.moneda}{l.subtotal:,.0f}"
+        for l in lineas
+    )
+    subtotal = sum(l.subtotal for l in lineas)
+    if flete > 0:
+        total = (
+            f"Subtotal {config.moneda}{subtotal:,.0f} + Flete {config.moneda}{flete:,.0f} "
+            f"= Total {config.moneda}{subtotal + flete:,.0f}"
+        )
+    else:
+        total = f"Total {config.moneda}{subtotal:,.0f}"
+    return f"{detalle}\n{total}"
+
+
 def _pedido_duplicado(ctx: Contexto, lineas: list[LineaPedido]) -> Pedido | None:
     """Pedido YA existente del mismo cliente, todavía comprometiendo stock
     (ESTADOS_QUE_RESERVAN), con exactamente las mismas líneas.
@@ -201,6 +231,30 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
             total_pedido=pedido.total,
             cartera_telefono=config.cartera_telefono,
         )
+
+    # Candado de confirmación (fallos reportados en pruebas: se registraba sin
+    # que el cliente confirmara explícitamente, con la cantidad pedida
+    # perdida, y sin mostrar antes cantidades/total). registrar_pedido SIEMPRE
+    # muestra primero el resumen exacto de lo que va a quedar y exige un "sí"
+    # determinista (interpretar_si_no, no el LLM) sobre ESE resumen antes de
+    # crear el pedido de verdad. "¿Cuánto es?" no es un "sí": ultima_entrada_
+    # afirmativa queda en False y esto vuelve a mostrar el resumen en vez de
+    # registrar. Si el carrito cambió desde el último resumen, el hash no
+    # coincide y también se vuelve a pedir confirmación.
+    hash_actual = _hash_confirmacion(lineas, pedido.flete)
+    confirmado = (
+        ctx.cliente.pedido_por_confirmar_hash == hash_actual
+        and ctx.ultima_entrada_afirmativa
+    )
+    if not confirmado:
+        resumen = _texto_resumen(config, lineas, pedido.flete)
+        ctx.cliente.pedido_por_confirmar_hash = hash_actual
+        ctx.cliente.pedido_por_confirmar_resumen = resumen
+        ctx.backend.guardar_cliente(ctx.cliente)
+        return f"{resumen}\n¿Confirmo el pedido? Dígame sí para registrarlo."
+    ctx.cliente.pedido_por_confirmar_hash = ""
+    ctx.cliente.pedido_por_confirmar_resumen = ""
+    ctx.backend.guardar_cliente(ctx.cliente)
 
     # Fase 6: 2FA por correo, solo si el cliente ya tiene correo en la ficha.
     # Sin correo no se inventa el requisito — no bloquea al que aún no lo dio.
@@ -438,9 +492,14 @@ def herramientas() -> list[Herramienta]:
             nombre="registrar_pedido",
             descripcion=(
                 "Cierra la venta: registra el pedido y le manda al cliente el "
-                "comprobante en PDF con los datos de pago. Úsala SOLO cuando el "
-                "cliente confirme explícitamente. Toma el carrito guardado si no "
-                "le pasas items. Nunca calcules el total tú mismo."
+                "comprobante en PDF con los datos de pago. Protocolo de DOS pasos: "
+                "la primera vez que la llamas para un pedido te devuelve el resumen "
+                "(productos, cantidades, total) SIN registrar nada — muéstraselo al "
+                "cliente tal cual y espera su confirmación. Solo cuando el cliente "
+                "diga que sí, vuelve a llamarla y ahí sí registra de verdad. Si "
+                "llamas de nuevo sin que el cliente haya confirmado, sigue "
+                "devolviendo el resumen, no registra. Toma el carrito guardado si "
+                "no le pasas items. Nunca calcules el total tú mismo."
             ),
             esquema=EntradaRegistrarPedido,
             ejecutar=_registrar_pedido,

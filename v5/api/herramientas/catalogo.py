@@ -23,6 +23,11 @@ from .registro import Contexto, Herramienta
 
 # Por debajo de esto no es un resultado, es ruido.
 UMBRAL = 0.34
+# Margen angosto de "casi llegó" — solo para rescatar matches reales que la
+# expansión de sinónimos diluyó (ver buscar()). Un producto sin relación real
+# con la consulta puntúa muy por debajo de esto, así que no reintroduce el
+# fallback ciego que devolvía "lo más parecido" sin importar qué tan bajo.
+UMBRAL_CORTESIA = 0.30
 MAX_RESULTADOS = 5
 
 # Línea propia del negocio: se identifica por el campo `marca` (lo que Odoo
@@ -75,7 +80,7 @@ def _tokens_producto_cacheado(default_code: str, name: str) -> frozenset[str]:
     return frozenset(_tokens(name)) | frozenset(_tokens(default_code))
 
 
-def _construir_puntuador(consulta: str):
+def _construir_puntuador(consulta: str, *, incluir_similitud_global: bool = True):
     """Arma la función de puntaje para UNA consulta, reutilizable contra todo
     el catálogo.
 
@@ -88,7 +93,14 @@ def _construir_puntuador(consulta: str):
     "coincide" nunca cambia, solo la velocidad. Se mantiene el pre-filtro de
     largo (exacto, no aproximado: ratio >= 0.8 exige min/max >= 0.8/1.2 ≈
     0.667) y la memoización por (palabra_consulta, palabra_catálogo), porque
-    la misma palabra del catálogo se repite en cientos de productos."""
+    la misma palabra del catálogo se repite en cientos de productos.
+
+    `incluir_similitud_global=False` desactiva el componente de similitud de
+    caracteres sobre la cadena completa (usado solo por el margen de cortesía
+    en buscar()): dos palabras españolas largas y sin relación real pueden
+    compartir suficientes letras para colar por ahí (ej. "carburador" vs
+    "amortiguador"), mientras que la cobertura por palabra es una señal mucho
+    más confiable de que de verdad se está hablando de lo mismo."""
     q = normalizar(consulta)
     if not q:
         return lambda producto: 0.5  # sin consulta, todo vale lo mismo
@@ -133,6 +145,8 @@ def _construir_puntuador(consulta: str):
                 aciertos += mejor
 
         cobertura = aciertos / len(palabras_q)
+        if not incluir_similitud_global:
+            return cobertura
         global_ = global_cache.get(nombre)
         if global_ is None:
             global_ = Indel.normalized_similarity(q, nombre)
@@ -319,31 +333,84 @@ def _filtrar_por_vehiculo(
     ]
 
 
+def _familia_pieza(texto: str, grupos: list[set[str]]) -> frozenset[int]:
+    """Ids de grupo de sinónimos (ver parsear_sinonimos) presentes en `texto`.
+
+    Los grupos ya curados en NEGOCIO_SINONIMOS agrupan variantes de una MISMA
+    pieza (ej. "balata,pastilla,antiruido"), pero grupos distintos son piezas
+    de función distinta (ese grupo vs. "refrigerante,liquido,anticongelante").
+    Sirve para distinguir "pastillas de freno" de "líquido de frenos": ambos
+    comparten la palabra "freno" (pasan el puntaje léxico) pero caen en
+    familias de sinónimos distintas."""
+    tokens = set(_tokens(texto))
+    return frozenset(i for i, grupo in enumerate(grupos) if tokens & grupo)
+
+
 def buscar(backend: Backend, consulta: str,
            limite: int = MAX_RESULTADOS, *,
            marca: str = "", modelo: str = "", categoria: str = "",
-           anio: int = 0) -> tuple[list[Producto], bool]:
+           anio: int = 0,
+           grupos_sinonimos: list[set[str]] | None = None,
+           consulta_original: str = "") -> tuple[list[Producto], bool]:
     """Devuelve (productos, exacto). `exacto=False` cuando nada superó el
-    umbral y se está devolviendo lo más parecido como cortesía — el bot debe
-    decirlo con honestidad en vez de presentarlo como coincidencia segura.
+    umbral.
 
     Los filtros de vehículo (marca/modelo/categoría/año) son keyword opcionales
     y se aplican ANTES de puntuar, sobre todo el catálogo — no sobre el top-N —
     para que con 50.000 referencias un filtro por marca no se pierda porque el
-    producto correcto no cayó en los primeros resultados de la búsqueda de texto."""
+    producto correcto no cayó en los primeros resultados de la búsqueda de texto.
+
+    `grupos_sinonimos`/`consulta_original` habilitan el guard de familia de
+    pieza (ver `_familia_pieza`): se pasa la consulta SIN expandir sinónimos
+    (expandirla mezclaría las dos familias entre sí)."""
     candidatos = productos_disponibles(backend)
     candidatos = _filtrar_por_vehiculo(candidatos, marca, modelo, categoria, anio)
+    # Con vehículo dado no hay margen de cortesía: o está lo suyo, o arriba se
+    # resuelve con la línea propia (GTI) o se le pide otro modelo/año. Ofrecer
+    # "lo más parecido" de otro vehículo es justo el cross-model reportado.
+    hay_vehiculo = bool(normalizar(modelo)) or bool(anio)
+
+    # Fallo 5 (pastillas de freno → líquido de frenos): si la consulta cae en
+    # una familia de pieza conocida, se descartan candidatos cuyo nombre caiga
+    # SOLO en familias conocidas que no comparten ninguna con la consulta (ej.
+    # "líquido" contra una consulta de "balata"). Se exige intersección, no
+    # subconjunto: un candidato puede tocar OTRA familia además de la correcta
+    # sin ser descartado — "Balata delantera" también toca el grupo
+    # delantero/trasero, y eso no lo vuelve una pieza distinta. Un candidato
+    # sin familia detectada (la inmensa mayoría del catálogo real) nunca se
+    # descarta por esto — el guard solo actúa cuando ambos lados son
+    # inequívocos y no comparten ninguna familia.
+    if grupos_sinonimos:
+        familia_consulta = _familia_pieza(consulta_original or consulta, grupos_sinonimos)
+        if familia_consulta:
+            candidatos = [
+                p for p in candidatos
+                if not _familia_pieza(p.name, grupos_sinonimos)
+                or (_familia_pieza(p.name, grupos_sinonimos) & familia_consulta)
+            ]
+
     puntuador = _construir_puntuador(consulta)
     puntuados = [(puntuador(p), p) for p in candidatos]
     filtrados = [(s, p) for s, p in puntuados if s >= UMBRAL]
     exacto = bool(filtrados)
-    # El fallback "lo más parecido" es cortesía SOLO en búsqueda por texto sin
-    # vehículo. Si el cliente ya dio su carro (modelo/año), no se le ofrece algo
-    # de otro vehículo: o está lo suyo, o arriba se resuelve con la línea propia
-    # (GTI) o se le pide otro modelo/año. Ese cross-model era el bug reportado.
-    hay_vehiculo = bool(normalizar(modelo)) or bool(anio)
-    if not filtrados and not hay_vehiculo:
-        filtrados = sorted(puntuados, key=lambda x: x[0], reverse=True)[:3]
+    # Fallo 1 (NEUMATICO/GUAYA ofrecidos para un filtro de aceite): antes había
+    # aquí un fallback que devolvía "lo más parecido" del catálogo entero
+    # cuando nada superaba el umbral, SIN importar qué tan bajo fuera ese
+    # puntaje — así aparecían productos sin ninguna relación real con lo
+    # pedido. Se reemplaza por un margen angosto de "casi llegó"
+    # (UMBRAL_CORTESIA), y SOLO por cobertura de palabras (sin el componente
+    # de similitud global de caracteres — ese es justo lo que colaba
+    # "carburador weber" contra "amortiguador trasero jetta": palabras
+    # totalmente distintas que comparten letras por casualidad). Esto rescata
+    # matches reales que la expansión de sinónimos diluyó (agrega varias
+    # palabras a la consulta y baja la cobertura aunque el match sea real —
+    # ver test_sinonimo_pastilla_encuentra_balata) sin reabrir la puerta a
+    # productos sin relación real, que en cobertura de palabras dan 0.
+    if not exacto and not hay_vehiculo:
+        puntuador_cobertura = _construir_puntuador(consulta, incluir_similitud_global=False)
+        cerca = [(puntuador_cobertura(p), p) for _, p in puntuados]
+        cerca = [(s, p) for s, p in cerca if s >= UMBRAL_CORTESIA]
+        filtrados = sorted(cerca, key=lambda x: x[0], reverse=True)
     filtrados.sort(key=lambda x: (-x[0], -x[1].disponible))
     return [p for _, p in filtrados[:limite]], exacto
 
@@ -446,6 +513,7 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
         ctx.backend, consulta,
         marca=entrada.marca, modelo=entrada.modelo,
         categoria=entrada.categoria, anio=entrada.anio,
+        grupos_sinonimos=grupos, consulta_original=entrada.consulta,
     )
     # Fase 5: nunca se revela cuánto hay. Si no hay existencias, el producto
     # simplemente no aparece — no se dice "AGOTADO" con el dato de que sí
