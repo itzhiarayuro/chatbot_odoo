@@ -8,6 +8,7 @@ from ..backends.sheets import (
     ALIAS_STOCK,
     _indice_alias,
     _norm_encabezado,
+    _num,
     producto_desde_fila,
 )
 
@@ -100,6 +101,49 @@ def test_producto_desde_fila_sin_referencia_no_se_incluye():
     mapa = _indice_alias({"nombre": "Nombre"})
     fila = {"Nombre": "Algo sin referencia"}
     assert producto_desde_fila(fila, mapa) is None
+
+
+# --- _num: parseo de números con locale de la hoja -----------------------
+#
+# Bug real reportado en producción: un stock de 3113 unidades en la hoja se
+# lee como "3.113" (Sheets sin valueRenderOption devuelve el texto ya
+# formateado con el locale español/colombiano — punto de miles). Antes _num
+# solo limpiaba comas, así que "3.113" se leía como el float 3.113 y quedaba
+# truncado a 3 unidades ("Solo tengo 3 unidades" en vez de 3113).
+
+
+def test_num_punto_como_separador_de_miles():
+    assert _num("3.113") == 3113
+    assert _num("1.234.567") == 1234567
+
+
+def test_num_stock_real_con_punto_de_miles_no_se_trunca():
+    cabecera_hoja = ["Referencia Interna", "Existencias"]
+    normalizada = {_norm_encabezado(c): c for c in cabecera_hoja}
+    mapa = _indice_alias(normalizada)
+    fila = {"Referencia Interna": "S791002325R", "Existencias": "3.113"}
+    p = producto_desde_fila(fila, mapa)
+    assert p.stock_real == 3113  # no 3
+
+
+def test_num_decimal_con_punto_no_se_confunde_con_miles():
+    assert _num("85.5") == 85.5
+    assert _num("294.4") == 294.4
+
+
+def test_num_coma_como_separador_de_miles():
+    assert _num("1,234.56") == 1234.56
+
+
+def test_num_coma_decimal_estilo_colombiano():
+    assert _num("1.234,56") == 1234.56
+    assert _num("3,5") == 3.5
+
+
+def test_num_sin_separadores():
+    assert _num("3113") == 3113
+    assert _num("") == 0.0
+    assert _num(None) == 0.0
 
 
 def test_alias_cubre_variantes_de_encabezado_de_stock():
