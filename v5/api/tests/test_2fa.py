@@ -4,10 +4,11 @@ import pytest
 
 from ..backends.memoria import BackendMemoria
 from ..ciclo import procesar_pago
-from ..herramientas.pedidos import EntradaRegistrarPedido, ItemPedido, _registrar_pedido
+from ..herramientas.pedidos import EntradaRegistrarPedido, ItemPedido
 from ..herramientas.registro import Contexto
 from ..herramientas.seguridad import EntradaReenviarOTP, EntradaVerificarOTP, _reenviar, _verificar
 from ..modelos import Cliente, EstadoPedido, Producto, ahora
+from .conftest import confirmar_pedido
 
 
 def _backend_con_producto():
@@ -26,7 +27,7 @@ def test_registrar_pedido_genera_otp_si_hay_correo(config):
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
 
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]),
         ctx,
     )
@@ -40,7 +41,7 @@ def test_registrar_pedido_sin_correo_no_exige_2fa(config):
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="")
 
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]),
         ctx,
     )
@@ -53,7 +54,7 @@ def test_registrar_pedido_sin_correo_no_exige_2fa(config):
 async def test_verificar_codigo_correcto(config):
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
     pedido = backend.listar_pedidos()[0]
@@ -68,7 +69,7 @@ async def test_verificar_codigo_correcto(config):
 async def test_verificar_codigo_incorrecto_incrementa_intentos(config):
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
     pedido = backend.listar_pedidos()[0]
@@ -83,7 +84,7 @@ async def test_verificar_codigo_incorrecto_incrementa_intentos(config):
 async def test_procesar_pago_no_despacha_sin_2fa(config):
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
     pedido = backend.listar_pedidos()[0]
@@ -100,7 +101,7 @@ async def test_pago_sin_2fa_verificado_no_factura_todavia(config):
     ni se genera la factura ni se despacha."""
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
     pedido = backend.listar_pedidos()[0]
@@ -117,7 +118,7 @@ async def test_verificar_factura_y_libera_despacho_tras_pago(config):
     intento de correo) y se libera el despacho en el mismo paso."""
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
     pedido = backend.listar_pedidos()[0]
@@ -146,7 +147,7 @@ async def test_verificar_envia_factura_por_correo_si_cliente_tiene_correo(config
                       correo="cliente@gmail.com")
     backend.guardar_cliente(cliente)
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
     pedido = backend.listar_pedidos()[0]
@@ -170,9 +171,14 @@ async def test_verificar_sin_cliente_persistido_no_falla(config, monkeypatch):
 
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
+    # El candado de confirmación de registrar_pedido persiste al cliente (para
+    # que el snapshot de confirmación sobreviva entre turnos reales) — se
+    # borra acá para simular el caso que este test de verdad prueba: un
+    # Cliente que solo vive en el Contexto, nunca guardado en el backend.
+    backend._clientes.pop(ctx.telefono, None)
     pedido = backend.listar_pedidos()[0]
     await procesar_pago(config, backend, pedido, aprobado=True)
 
@@ -196,7 +202,7 @@ def test_reenviar_codigo_genera_uno_nuevo_y_confirma_envio(config, monkeypatch):
 
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
     pedido = backend.listar_pedidos()[0]
@@ -220,7 +226,7 @@ def test_reenviar_codigo_no_miente_si_el_envio_falla(config, monkeypatch):
 
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
 
@@ -234,7 +240,7 @@ def test_reenviar_codigo_no_miente_si_el_envio_falla(config, monkeypatch):
 def test_reenviar_codigo_sin_correo_no_intenta_enviar(config):
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
 
@@ -248,7 +254,7 @@ async def test_reenviar_codigo_pedido_ya_verificado(config, monkeypatch):
 
     backend = _backend_con_producto()
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
-    _registrar_pedido(
+    confirmar_pedido(
         EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
     )
     pedido = backend.listar_pedidos()[0]

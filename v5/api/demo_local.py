@@ -23,6 +23,7 @@ from .backends import construir_backend, obtener_backend
 from .backends.memoria import BackendMemoria
 from .ciclo import pedido_pendiente_de_pago, procesar_pago
 from .config import Config
+from .flujo import interpretar_si_no
 from .herramientas import todas as todas_las_herramientas
 from .herramientas.carrito import EntradaCarrito, _carrito as fn_carrito
 from .herramientas.envios import EntradaConfirmarEntrega, _confirmar_entrega as fn_confirmar
@@ -95,13 +96,19 @@ def _demo_sin_ia(config: Config, backend: BackendMemoria) -> None:
     carrito = backend.leer_carrito(telefono)
     print(f"\n   Total en carrito: {config.moneda}{carrito.total:,.0f}")
 
-    # 3. Pedido
+    # 3. Pedido — registrar_pedido es un protocolo de dos pasos: la primera
+    # llamada solo muestra el resumen (productos, cantidades, total) y NO
+    # registra nada; hace falta un "sí" explícito sobre ese resumen exacto.
     _hdr("3 — PEDIDO Y COMPROBANTE")
     _cli("Listo, confirmo. Manden a Cra 45 #12-30")
-    resultado = fn_pedido(
-        EntradaRegistrarPedido(direccion_entrega="Cra 45 #12-30, Bogotá"),
-        ctx,
-    )
+    entrada_pedido = EntradaRegistrarPedido(direccion_entrega="Cra 45 #12-30, Bogotá")
+    resumen = fn_pedido(entrada_pedido, ctx)
+    _bot(str(resumen))
+
+    _cli("Sí")
+    ctx.ultima_entrada_afirmativa = True
+    resultado = fn_pedido(entrada_pedido, ctx)
+    ctx.ultima_entrada_afirmativa = False
     if isinstance(resultado, tuple):
         texto_res, mensajes_res = resultado
         _bot(texto_res)
@@ -197,6 +204,7 @@ async def _demo_con_ia(config: Config, backend: BackendMemoria) -> None:
         carrito = backend.leer_carrito(telefono)
         sistema = construir_sistema(config, cliente, carrito)
         ctx = Contexto(config=config, backend=backend, cliente=cliente)
+        ctx.ultima_entrada_afirmativa = interpretar_si_no(mensaje) is True
 
         resultado = await agente.responder(
             identidad=telefono,

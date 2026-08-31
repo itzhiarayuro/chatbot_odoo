@@ -48,11 +48,14 @@ def test_buscar_devuelve_maximo_cinco(backend_con_stock):
     assert len(resultados) <= 5
 
 
-def test_buscar_sin_match_marca_exacto_false(backend_con_stock):
-    # "carburador" no existe en el catálogo demo: se devuelve lo más parecido
-    # pero marcado como NO exacto para que el bot sea honesto.
-    _, exacto = buscar(backend_con_stock, "carburador weber")
+def test_buscar_sin_match_no_inventa_alternativa(backend_con_stock):
+    # "carburador" no existe en el catálogo demo: antes se devolvían los "3
+    # menos malos" del catálogo entero como cortesía (fallback eliminado por
+    # el Fallo 1 reportado: ofrecía neumáticos/guayas para un filtro de
+    # aceite). Ahora, sin match real, no se devuelve nada.
+    resultados, exacto = buscar(backend_con_stock, "carburador weber")
     assert exacto is False
+    assert resultados == []
 
 
 def test_productos_disponibles_no_negativo(backend_con_stock, config):
@@ -92,3 +95,36 @@ def test_sinonimo_pastilla_encuentra_balata(backend_con_stock):
     resultados, _ = buscar(backend_con_stock, consulta)
     nombres = [r.name.lower() for r in resultados]
     assert any("balata" in n for n in nombres), f"No encontró balata vía sinónimo: {nombres}"
+
+
+# --- Fallos 1 y 5 reportados en pruebas adversariales -------------------------
+
+
+def test_sin_match_ni_vehiculo_no_ofrece_producto_ajeno(backend_con_stock):
+    # Reportado en producción: al no encontrar nada, el bot ofrecía productos
+    # sin ninguna relación real (neumáticos/guayas para un filtro de aceite).
+    # "correa de distribución Renault Clio" no comparte ni una palabra con el
+    # catálogo demo (Toyota/Corolla, Nissan/Versa, Jetta, Spark...): sin el
+    # fallback ciego, no debe ofrecer NADA.
+    resultados, exacto = buscar(backend_con_stock, "correa de distribucion renault clio")
+    assert exacto is False
+    assert resultados == []
+
+
+def test_pastillas_de_freno_no_ofrece_liquido_de_frenos(backend_con_stock):
+    # Fallo 5 reportado: "pastillas de freno" no puede devolver "líquido de
+    # frenos" solo porque comparten la palabra "freno" — son piezas de
+    # función distinta dentro de la misma categoría.
+    grupos = parsear_sinonimos("balata,balatas,pastilla,pastillas,antiruido;"
+                                "refrigerante,liquido,anticongelante,coolant")
+    consulta_original = "pastillas de freno"
+    consulta = expandir_sinonimos(consulta_original, grupos)
+    resultados, _ = buscar(
+        backend_con_stock, consulta,
+        grupos_sinonimos=grupos, consulta_original=consulta_original,
+    )
+    nombres = [r.name.lower() for r in resultados]
+    assert any("balata" in n for n in nombres), f"No encontró balata: {nombres}"
+    assert not any("liquido" in n or "líquido" in n for n in nombres), (
+        f"Ofreció líquido de frenos para una consulta de pastillas: {nombres}"
+    )

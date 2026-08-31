@@ -86,3 +86,23 @@ def test_total_carrito(ctx):
     carrito = ctx.backend.leer_carrito(ctx.telefono)
     esperado = round(p.list_price * 2, 2)
     assert abs(carrito.total - esperado) < 0.01
+
+
+def test_agregar_sin_qty_no_borra_pide_cantidad(ctx):
+    # Bug reportado: "dame 10" terminaba registrado como 1 unidad. Una causa
+    # era que "agregar" con qty=0 (el LLM omitió la cantidad) se trataba
+    # igual que "quitar" y borraba la línea en silencio. Ahora debe pedir la
+    # cantidad, nunca borrar ni asumir 1.
+    productos = [pr for pr in ctx.backend.listar_productos() if pr.stock_real > 0]
+    if not productos:
+        pytest.skip("Sin productos con stock")
+    p = productos[0]
+
+    h = _herramienta_carrito()
+    h.ejecutar(EntradaCarrito(accion="agregar", default_code=p.default_code, qty=3), ctx)
+    resultado = h.ejecutar(EntradaCarrito(accion="agregar", default_code=p.default_code, qty=0), ctx)
+
+    assert "cuántas" in resultado.lower() or "cuantas" in resultado.lower(), resultado
+    carrito = ctx.backend.leer_carrito(ctx.telefono)
+    lineas = [l for l in carrito.lineas if l.default_code == p.default_code]
+    assert lineas and lineas[0].qty == 3  # la línea sigue ahí, intacta
