@@ -453,8 +453,34 @@ def _texto_a_fecha(valor: str) -> datetime | None:
 
 
 def _num(valor, defecto: float = 0.0) -> float:
+    """Convierte a número tolerando los dos formatos que puede traer una
+    celda de Sheets: "1,234.56" (miles con coma, decimal con punto) y
+    "3.113" / "1.234,56" (miles con punto, decimal con coma — el locale real
+    de la hoja del cliente). La API de Sheets, sin `valueRenderOption`
+    explícito, devuelve el texto YA FORMATEADO según el locale de la hoja —
+    con locale español un stock de 3113 llega como el string "3.113". Antes
+    esto se leía como el float 3.113 y se truncaba con int() a 3 unidades:
+    bug real reportado en producción ("dice que solo tiene 3" con 3.113 en
+    inventario).
+
+    Regla: el separador (',' o '.') que aparece MÁS A LA DERECHA es el
+    decimal candidato, salvo que el grupo después de él tenga exactamente 3
+    dígitos — ahí es un separador de miles (nadie usa 3 decimales en COP).
+    Cualquier otra aparición de ',' o '.' se trata siempre como miles."""
     try:
-        texto = str(valor).strip().replace(",", "")
+        texto = str(valor).strip()
+        if not texto:
+            return defecto
+        pos_decimal = max(texto.rfind(","), texto.rfind("."))
+        if pos_decimal != -1:
+            frac = texto[pos_decimal + 1:]
+            if len(frac) == 3 and texto[:pos_decimal].strip(".,"):
+                pos_decimal = -1  # grupo de 3 dígitos => es de miles, no decimal
+        if pos_decimal == -1:
+            texto = texto.replace(",", "").replace(".", "")
+        else:
+            entero = texto[:pos_decimal].replace(",", "").replace(".", "")
+            texto = f"{entero}.{texto[pos_decimal + 1:]}"
         return float(texto) if texto else defecto
     except (TypeError, ValueError):
         return defecto
