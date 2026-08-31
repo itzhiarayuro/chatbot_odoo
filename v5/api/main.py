@@ -335,6 +335,15 @@ _FRASES_CONFIRMACION_PEDIDO = (
     "pedido quedó registrado", "ya registré su pedido", "lo registré",
     "listo, pedido", "pedido listo", "le envié el comprobante",
     "le envie el comprobante",
+    # Bug real reportado: tras el candado de confirmación de dos pasos (ver
+    # herramientas/pedidos.py), un proveedor de IA gratuito/con rate-limit a
+    # veces respondía "sí, confirmo. registrando el pedido ahora" al "sí" del
+    # cliente SIN volver a llamar a registrar_pedido — el cliente se quedaba
+    # esperando el comprobante/link que nunca llegaba, creyendo que ya estaba
+    # listo. Mismas frases en presente/futuro cercano, mismo síntoma.
+    "vamos a registrar", "voy a registrar", "registrando el pedido",
+    "registrando su pedido", "estamos registrando", "procesando el pedido",
+    "procesando su pedido",
 )
 
 

@@ -46,3 +46,21 @@ def test_aviso_de_solo_texto_no_cuenta_como_documento_real():
     texto = "Pedido registrado, le envié el comprobante."
     corregido = _corregir_pedido_no_registrado(texto, avisos=[_aviso_texto()])
     assert corregido != texto
+
+
+def test_corrige_confirmando_en_presente_sin_haber_llamado_la_herramienta():
+    """Bug real reportado tras el candado de confirmación de dos pasos: el
+    cliente dijo "sí" a un resumen ya mostrado y el modelo respondió "Sí,
+    confirmo. Registrando el pedido ahora." sin volver a llamar a
+    registrar_pedido — el cliente se quedó esperando el comprobante/link que
+    nunca llegó, creyendo que ya estaba listo."""
+    texto = "Sí, confirmo. Registrando el pedido ahora."
+    corregido = _corregir_pedido_no_registrado(texto, avisos=[])
+    assert corregido != texto
+    assert "problema técnico" in corregido
+
+
+def test_corrige_vamos_a_registrar_sin_documento():
+    texto = "Sí, confirmo. Vamos a registrar el pedido."
+    corregido = _corregir_pedido_no_registrado(texto, avisos=[])
+    assert corregido != texto
