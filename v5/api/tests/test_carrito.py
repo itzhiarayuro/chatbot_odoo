@@ -4,9 +4,9 @@ import pytest
 
 from ..backends.memoria import BackendMemoria
 from ..config import Config
-from ..herramientas.carrito import EntradaCarrito, herramientas as herramientas_carrito
+from ..herramientas.carrito import EntradaCarrito, herramientas as herramientas_carrito, resumir
 from ..herramientas.registro import Contexto
-from ..modelos import Cliente
+from ..modelos import Carrito, Cliente, LineaPedido
 
 
 @pytest.fixture
@@ -56,6 +56,16 @@ def test_agregar_exceso_stock(ctx):
     resultado = h.ejecutar(entrada, ctx)
     # Debe informar que no hay suficiente
     assert any(w in resultado.lower() for w in ["solo hay", "no hay", "disponible"]), resultado
+
+
+def test_resumir_precio_alto_no_usa_notacion_cientifica():
+    carrito = Carrito(
+        telefono="3001234567",
+        lineas=[LineaPedido(default_code="X1", name="Repuesto caro", qty=3, precio_unitario=1_500_000.0)],
+    )
+    resultado = resumir(carrito, "$")
+    assert "e+" not in resultado.lower(), resultado
+    assert "4,500,000" in resultado, resultado
 
 
 def test_vaciar_carrito(ctx):

@@ -82,6 +82,33 @@ def test_expandir_agrega_sinonimos_presentes():
     assert "balata" in ampliada and "antiruido" in ampliada
 
 
+# --- precio sin notación científica -------------------------------------------
+
+
+def test_consultar_stock_precio_alto_no_usa_notacion_cientifica(config, backend):
+    from ..herramientas.catalogo import EntradaConsultarStock, _consultar_stock
+    from ..herramientas.registro import Contexto
+    from ..modelos import Cliente, Producto
+
+    backend.reemplazar_productos([
+        Producto(
+            default_code="MOTOR-V8-CARO",
+            name="Motor completo V8 importado",
+            list_price=2_500_000.0,
+            stock_real=5,
+            disponible=5,
+        ),
+    ])
+    ctx = Contexto(
+        config=config, backend=backend,
+        cliente=Cliente(telefono="3001234567", canal="telegram"),
+    )
+    entrada = EntradaConsultarStock(consulta="Motor completo V8 importado")
+    resultado = _consultar_stock(entrada, ctx)
+    assert "e+" not in resultado.lower(), resultado
+    assert "2,500,000" in resultado, resultado
+
+
 def test_expandir_sin_coincidencia_no_cambia():
     grupos = parsear_sinonimos("balata,pastilla")
     assert expandir_sinonimos("filtro de aire", grupos) == "filtro de aire"

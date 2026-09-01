@@ -79,11 +79,12 @@ def test_consultar_stock_precio_lista_sin_condiciones(config):
 
 def test_consultar_stock_precio_especial_por_cliente(config):
     backend = BackendMemoria()
-    # CLI-000001 tiene -8%: la balata de 320 se muestra a 294.4.
+    # CLI-000001 tiene -8%: la balata de 320 se muestra a 294 (redondeado,
+    # sin decimales — un peso colombiano no tiene fracciones que mostrar).
     cliente = Cliente(telefono="3105551001", id_cliente="CLI-000001")
     ctx = Contexto(config=config, backend=backend, cliente=cliente)
     salida = _consultar_stock(EntradaConsultarStock(consulta="balata delantera Versa"), ctx)
-    assert "294.4" in salida
+    assert "294" in salida
     assert "320" not in salida
 
 

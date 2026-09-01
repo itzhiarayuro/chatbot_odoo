@@ -20,10 +20,10 @@ def resumir(carrito: Carrito, moneda: str) -> str:
     if carrito.vacio:
         return "El carrito está vacío."
     lineas = [
-        f"{l.qty} x {l.name} ({l.default_code}) = {moneda}{l.subtotal:g}"
+        f"{l.qty} x {l.name} ({l.default_code}) = {moneda}{l.subtotal:,.0f}"
         for l in carrito.lineas
     ]
-    return "\n".join(lineas) + f"\nTotal: {moneda}{carrito.total:g}"
+    return "\n".join(lineas) + f"\nTotal: {moneda}{carrito.total:,.0f}"
 
 
 class EntradaCarrito(BaseModel):

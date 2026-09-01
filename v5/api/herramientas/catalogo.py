@@ -571,7 +571,7 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
     lineas = []
     for p in encontrados:
         precio = precio_para(p.list_price, cond)
-        linea = f"{p.name} (ref {p.default_code}): {moneda}{precio:g}, disponible"
+        linea = f"{p.name} (ref {p.default_code}): {moneda}{precio:,.0f}, disponible"
         # Cuando el mismo repuesto viene de varias marcas a la vez (línea
         # propia y otras, todas con stock), se etiqueta cuál es la propia —
         # no solo en el caso de sustitución de emergencia — para que el

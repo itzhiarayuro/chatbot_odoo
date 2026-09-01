@@ -57,7 +57,7 @@ def _recomendar(entrada: EntradaRecomendaciones, ctx: Contexto) -> str:
         producto = catalogo.get(codigo)
         if producto and producto.disponible > 0:
             sugerencias.append(
-                f"{producto.name} ({codigo}) a {ctx.config.moneda}{producto.list_price:g} "
+                f"{producto.name} ({codigo}) a {ctx.config.moneda}{producto.list_price:,.0f} "
                 f"— otros clientes lo llevan junto con lo que él compra"
             )
         if len(sugerencias) >= limite:
@@ -69,7 +69,7 @@ def _recomendar(entrada: EntradaRecomendaciones, ctx: Contexto) -> str:
         producto = catalogo.get(codigo)
         if producto and producto.disponible > 0:
             sugerencias.append(
-                f"{producto.name} ({codigo}) a {ctx.config.moneda}{producto.list_price:g} "
+                f"{producto.name} ({codigo}) a {ctx.config.moneda}{producto.list_price:,.0f} "
                 f"— ya lo había comprado antes"
             )
 
