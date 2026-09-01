@@ -65,7 +65,7 @@ def _carrito(entrada: EntradaCarrito, ctx: Contexto) -> str:
 
     producto = buscar_uno(ctx.backend, codigo)
     if not producto:
-        sugeridos = buscar(ctx.backend, codigo, limite=3)
+        sugeridos, _ = buscar(ctx.backend, codigo, limite=3)
         pista = ""
         if sugeridos:
             pista = " ¿Alguna de estas? " + ", ".join(

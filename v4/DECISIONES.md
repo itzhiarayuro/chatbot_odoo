@@ -175,6 +175,119 @@ la instancia caliente y avanza los envíos. Un solo job (el free tier da 3).
 
 El `Dockerfile` es estándar: si mañana prefieres Render o Fly.io, corre igual.
 
+## Dockerfile: `api/` como paquete dentro de la imagen
+
+El código usa imports relativos (`from .config import ...`) porque así corren
+igual en local (`uvicorn api.main:app`, `python -m api.demo_local`) y en los
+tests (`pytest api/tests/`) — un solo estilo de import, no dos. El
+`Dockerfile` copia el contenido de `api/` a `/app/api/` dentro de la imagen
+(`COPY . ./api/`) y arranca con `uvicorn api.main:app`, en vez de aplanar el
+código a `/app/*.py` y correr `main:app`. Aplanar rompe los imports
+relativos con `ImportError: attempted relative import with no known parent
+package` — ya pasó una vez en este proyecto (ver el commit
+`d4d4c96` del historial, que "arregló" el Dockerfile cambiándolo al revés y
+dejó el código de `api/` con dos estilos de import mezclados hasta que se
+revirtió).
+
+## Catálogo caliente en memoria (velocidad del chat)
+
+Leer los ~2.000 productos de Google Sheets en vivo tarda 1-5 s, y esa lectura
+estaba en el camino de cada búsqueda del chat — era la mayor parte de los ~6 s
+que tardaba el bot en responder. El backend Sheets ya cachea por pestaña con
+TTL, pero con lecturas espaciadas el caché expiraba y cada búsqueda volvía a
+pagar la lectura lenta.
+
+La solución: un *background task* en `api/main.py` (`_refrescar_catalogo`) que
+cada 15 s llama `backend.refrescar_cache()` — relee el catálogo y renueva el
+caché — más un precalentamiento al arrancar (antes de aceptar tráfico). Con el
+caché siempre caliente, las búsquedas del chat leen de memoria en vez de
+esperar a Sheets, y la respuesta baja de ~6 s a ~3 s. `refrescar_cache()` es
+un no-op en los backends de memoria (no lo necesitan); solo Sheets lo
+implementa. A 1 refresco cada 15 s son 4 lecturas/min, muy por debajo de la
+cuota de Sheets.
+
+## `_escribir_todo`: escribir y luego limpiar, nunca al revés
+
+`BackendSheets._escribir_todo` reescribe una pestaña completa. Antes hacía
+`clear(A:Z)` y luego `update(A1, …)` como dos llamadas separadas — y si el
+`update` chocaba con la cuota (429), la hoja quedaba **completamente vacía**
+(el clear ya había corrido). Eso vació el catálogo entero una vez en
+producción. Ahora escribe **primero** y limpia el excedente **después**: si la
+segunda llamada falla, la hoja queda con filas de más (que el siguiente flush
+deduplica) en vez de vacía. Un fallo transitorio nunca debe destruir datos —
+como máximo dejarlos un poco sucios y recuperables.
+
+## `/stock/sync`: buffer + flush por lotes (no una escritura por webhook)
+
+Odoo Online (plan free) sincroniza el stock mandando **un webhook por
+producto** — con ~200 productos son ~200 POST casi seguidos cada ciclo.
+Escribir a Google Sheets en cada uno rompe por dos lados: la cuota de Sheets
+(60 lecturas/min y 60 escrituras/min) se agota en segundos, y si Cloud Run
+levanta varias instancias para atender la ráfaga, dos instancias pueden
+insertar la misma fila a la vez → catálogo duplicado.
+
+La solución: `/stock/sync` **no escribe** — encola cada producto en un buffer
+en memoria (`_stock_pendiente`, un dict por `default_code`) y responde al
+instante. Un flush diferido con debounce (~8 s) vuelca **todo el buffer en una
+sola escritura** (`reemplazar_productos`, que es 1 lectura + 1 clear+update).
+Así la ráfaga entera de 200 webhooks cuesta 1 lectura + 1 escritura, muy por
+debajo de la cuota. Como el flush reconstruye el catálogo como dict por
+`default_code`, además **colapsa cualquier fila duplicada** que ya existiera.
+
+Dos condiciones para que el buffer en memoria sea confiable:
+- **Cloud Run con `--max-instances 1`**: el buffer vive en un solo proceso. Con
+  varias instancias, cada una tendría un buffer parcial. A la escala de estos
+  clientes (una demo / negocio chico) una instancia sobra; si el tráfico de
+  `/chat` creciera mucho, habría que repensar esto (mover el estado fuera del
+  proceso, o migrar a una base de datos real).
+- **No se implementa locking distribuido**: Sheets no lo soporta y con una sola
+  instancia el `asyncio.Lock` del proceso basta. Si un flush se pierde porque
+  la instancia muere en la ventana de ~8 s (improbable con tráfico activo), el
+  siguiente ciclo de Odoo (cada 15 min) reenvía todo el catálogo — la operación
+  es idempotente.
+
+El flush preserva lo que no vino en el payload: mezcla los pendientes contra
+el catálogo actual por `default_code` (`_mezclar_catalogo`), así un push
+parcial no borra el resto del inventario, y si Odoo manda solo activos y algo
+se desactiva, esa fila deja de actualizarse en vez de desaparecer.
+
+## Sheets: las lecturas también van bajo candado (httplib2 no es thread-safe)
+
+El cliente de Google usa httplib2 por debajo, que **no es thread-safe**: si el
+refresco de catálogo en segundo plano (`_refrescar_catalogo`, cada 15 s) y una
+petición de `/chat` leen Sheets a la vez, comparten la misma conexión y la
+corrompen → `AttributeError: 'NoneType' object has no attribute 'read'`, y en
+Cloud Run eso escala a un SIGABRT que tumba el contenedor en el cold-start. Las
+escrituras ya se serializaban con `self._candado`; se agregó el **mismo candado
+(RLock) al path de lectura** (`_leer`) para que toda la I/O de Sheets pase por un
+solo hilo. Costo de latencia nulo: las lecturas están cacheadas (TTL 45 s) y el
+refresco mantiene el caché caliente, así que el chat casi nunca toca la red.
+
+## `/stock/sync`: autenticación por header o query param
+
+Acepta la clave de API tanto por header `x-api-key` como por query param
+`?api_key=`. El query param no es un descuido de seguridad: existe porque el
+Webhook nativo de Odoo Online (plan gratuito) no tiene campo de Headers
+personalizados, y ese plan además bloquea `import requests` en Acciones de
+Servidor por Python — así que sin el query param, ese plan de Odoo no tiene
+forma de autenticar la llamada. Ver `DESPLIEGUE.md` sección D para el
+detalle completo, incluyendo la alternativa con headers reales para Odoo de
+pago.
+
+## Aprobación de pago: panel HTML servido por la API, no un segundo bot
+
+Con `PAGO_AUTOVALIDAR=false` (producción), la foto del comprobante deja el
+pedido en `PAGO_EN_REVISION` y el vendedor lo aprueba. Se evaluó un segundo bot
+de Telegram con botón inline, pero eso es más infraestructura (otro token, otro
+flujo n8n, wiring de `callback_query`). En su lugar la propia API sirve un HTML
+mínimo en `GET /panel` (mismo origen que Cloud Run → sin CORS ni hosting
+aparte), que consume `GET /pagos/pendientes` y `POST /pagos/aprobar`. Aprobar
+reusa exactamente el mismo camino que la autovalidación de demo
+(`procesar_pago(..., aprobado=True)`): factura, despacha y manda la factura al
+cliente. Los endpoints de datos exigen `API_TOKEN` (el HTML lo pide una vez y lo
+guarda en localStorage); el HTML en sí no expone datos. Un archivo, sin
+frameworks ni build: `api/panel.py`.
+
 ## Fuera de alcance (a propósito)
 
 - **Factura electrónica con validez DIAN.** El PDF es soporte comercial; la

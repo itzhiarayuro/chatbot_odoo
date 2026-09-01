@@ -39,6 +39,10 @@ AGENTS.local.md
 # macOS
 .DS_Store
 
+# SDKs instalados localmente (nunca subir al repo)
+google-cloud-sdk/
+**/google-cloud-sdk/
+
 # Tests
 .pytest_cache/
 .coverage

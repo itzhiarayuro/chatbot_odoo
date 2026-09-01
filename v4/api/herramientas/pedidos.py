@@ -10,6 +10,7 @@ de lo que faltó.
 from __future__ import annotations
 
 import base64
+from urllib.parse import quote_plus
 
 from pydantic import BaseModel, Field
 
@@ -17,6 +18,13 @@ from ..documentos import comprobante_pedido, cotizacion
 from ..modelos import EstadoPedido, LineaPedido, Mensaje, Pedido, ahora
 from .catalogo import buscar_uno, productos_disponibles
 from .registro import Contexto, Herramienta
+
+
+def enlace_maps(direccion: str) -> str:
+    """Link de búsqueda en Google Maps para la dirección tal cual la dio el
+    cliente. No valida nada por su cuenta (eso sería la API de Geocoding, de
+    pago) — es para que un humano confirme el pin con un clic antes de despachar."""
+    return f"https://www.google.com/maps/search/?api=1&query={quote_plus(direccion)}"
 
 
 class ItemPedido(BaseModel):
@@ -139,26 +147,91 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         )
     ]
 
+    mapa = enlace_maps(pedido.direccion_entrega) if pedido.direccion_entrega else ""
+
     if config.vendedor_destino:
+        texto_vendedor = (
+            f"Nuevo pedido {numero} de {pedido.cliente} ({ctx.telefono})\n"
+            f"{detalle}\nTotal {config.moneda}{pedido.total:g} — pendiente de pago."
+        )
+        if pedido.direccion_entrega:
+            texto_vendedor += f"\nDirección: {pedido.direccion_entrega}\nVer en Maps: {mapa}"
         salientes.append(
             Mensaje(
                 canal=config.vendedor_canal or ctx.canal,
                 destino=config.vendedor_destino,
                 tipo="texto",
-                texto=(
-                    f"Nuevo pedido {numero} de {pedido.cliente} ({ctx.telefono})\n"
-                    f"{detalle}\nTotal {config.moneda}{pedido.total:g} — pendiente de pago."
-                ),
+                texto=texto_vendedor,
             )
         )
+
+    instruccion_direccion = (
+        f" Pásale este enlace para que confirme que el pin cayó en el lugar correcto: {mapa}. "
+        "Si dice que está mal, pídele la dirección corregida y vuelve a registrar."
+        if mapa else
+        " No tienes dirección registrada todavía: pídesela antes de que salga a ruta, "
+        "nunca la inventes ni la copies de otro pedido."
+    )
 
     return (
         f"Pedido {numero} registrado por {config.moneda}{pedido.total:g} ({detalle}). "
         "Ya se le envió el comprobante en PDF con los datos de pago. "
         "Dile que cuando pague mande la foto del comprobante por el chat. "
-        "No repitas el detalle completo, solo confirma en corto.",
+        "No repitas el detalle completo, solo confirma en corto."
+        + instruccion_direccion,
         salientes,
     )
+
+
+_ESTADOS_LEGIBLES = {
+    EstadoPedido.PENDIENTE_PAGO: "pendiente de pago",
+    EstadoPedido.PAGO_EN_REVISION: "pago en revisión",
+    EstadoPedido.PAGADO: "pagado",
+    EstadoPedido.FACTURADO: "facturado",
+    EstadoPedido.CANCELADO: "cancelado",
+}
+
+
+class EntradaConsultarPedido(BaseModel):
+    pedido_id: str = Field(
+        default="",
+        description=(
+            "Número del pedido, ej. PED-000004. Vacío para traer el pedido "
+            "más reciente del cliente."
+        ),
+    )
+
+
+def _consultar_pedido(entrada: EntradaConsultarPedido, ctx: Contexto) -> str:
+    falta = ctx.exige_telefono()
+    if falta:
+        return falta
+
+    pedidos = ctx.backend.listar_pedidos(ctx.telefono)
+    if not pedidos:
+        return "Este cliente todavía no tiene pedidos registrados."
+
+    if entrada.pedido_id:
+        objetivo = entrada.pedido_id.strip().upper()
+        pedido = next((p for p in pedidos if p.pedido_id.upper() == objetivo), None)
+        if not pedido:
+            existentes = ", ".join(p.pedido_id for p in pedidos)
+            return (
+                f"No encontré el pedido {entrada.pedido_id} de este cliente. "
+                f"Los que sí tiene: {existentes}."
+            )
+    else:
+        pedido = max(pedidos, key=lambda p: p.creado_en)
+
+    moneda = ctx.config.moneda
+    detalle = ", ".join(
+        f"{l.qty} x {l.name} ({l.default_code})" for l in pedido.lineas
+    )
+    estado = _ESTADOS_LEGIBLES.get(pedido.estado, pedido.estado.value)
+    partes = [f"Pedido {pedido.pedido_id} ({estado}): {detalle}. Total {moneda}{pedido.total:g}."]
+    if pedido.factura_numero:
+        partes.append(f"Factura {pedido.factura_numero}.")
+    return " ".join(partes)
 
 
 class EntradaCotizacion(BaseModel):
@@ -214,6 +287,17 @@ def herramientas() -> list[Herramienta]:
             ),
             esquema=EntradaRegistrarPedido,
             ejecutar=_registrar_pedido,
+        ),
+        Herramienta(
+            nombre="consultar_pedido",
+            descripcion=(
+                "Trae el detalle de un pedido anterior del cliente: productos, "
+                "cantidades, estado y factura si ya la tiene. Úsala cuando "
+                "pregunten por un pedido puntual (PED-000004) o por 'mi último "
+                "pedido'. No respondas de memoria, consulta siempre."
+            ),
+            esquema=EntradaConsultarPedido,
+            ejecutar=_consultar_pedido,
         ),
         Herramienta(
             nombre="cotizacion_pdf",

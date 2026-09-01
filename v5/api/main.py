@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from .backends import construir_backend, obtener_backend
 from .canales.notificador import Notificador
 from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica, tick_reservas
-from .config import Config
+from .config import Config, obtener_config
 from .flujo import (
     gate_consentimiento,
     gate_identificacion,
@@ -49,6 +49,8 @@ from .modelos import (
 )
 from .pagos.wompi import validar_evento
 from .panel import PANEL_HTML
+from .panel_config import PANEL_CONFIG_HTML
+from .secretos import guardar_config_mutable
 
 log = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s — %(message)s")
@@ -208,6 +210,28 @@ class EntradaAprobarPago(BaseModel):
     pedido_id: str
 
 
+class EntradaProbarOdoo(BaseModel):
+    odoo_url: str = ""
+    odoo_db: str = ""
+    odoo_usuario: str = ""
+    odoo_password: str = ""
+
+
+class EntradaGuardarConfig(BaseModel):
+    # Todos opcionales: un campo vacío significa "no cambiar esto" — así el
+    # formulario puede guardar solo Odoo, solo Wompi, o ambos a la vez sin
+    # pisar con "" lo que no se tocó.
+    backend: str = ""
+    odoo_url: str = ""
+    odoo_db: str = ""
+    odoo_usuario: str = ""
+    odoo_password: str = ""
+    pago: str = ""
+    wompi_public_key: str = ""
+    wompi_integrity_secret: str = ""
+    wompi_events_secret: str = ""
+
+
 class SalidaChat(BaseModel):
     respuesta: str
     pedir_telefono: bool = False
@@ -235,6 +259,29 @@ def _verificar_token(x_api_key: str | None) -> None:
     if not hmac.compare_digest(x_api_key or "", _config.api_token):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Token inválido")
+
+
+def _verificar_token_config(x_api_key: str | None) -> None:
+    """Auth de /admin/config — token PROPIO (`CONFIG_ADMIN_TOKEN`), nunca el
+    `API_TOKEN` compartido con n8n/Odoo/panel de pagos (ver docstring de
+    `panel_config.py`). Sin este token configurado, la página queda
+    cerrada — no hay modo "abierto" para credenciales de pago."""
+    if not _config.config_admin_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="CONFIG_ADMIN_TOKEN no está configurado")
+    if not hmac.compare_digest(x_api_key or "", _config.config_admin_token):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Token inválido")
+
+
+def _enmascarar(valor: str) -> str:
+    """Últimos 4 caracteres visibles, el resto en puntos — para mostrar en
+    la UI que algo YA está guardado sin revelar el secreto completo."""
+    if not valor:
+        return ""
+    if len(valor) <= 4:
+        return "•" * len(valor)
+    return "•" * (len(valor) - 4) + valor[-4:]
 
 
 # Frases que afirman que el pago/pedido ya quedó resuelto. El modelo de IA
@@ -934,6 +981,93 @@ async def panel():
     """HTML del panel del vendedor. Lo sirve la propia API (mismo origen), así
     no hay hosting aparte ni CORS. Los datos van por endpoints con token."""
     return HTMLResponse(PANEL_HTML)
+
+
+@app.get("/admin/config", response_class=HTMLResponse, tags=["sistema"])
+async def panel_config():
+    """HTML de la página de configuración de Odoo/Wompi. Ver panel_config.py
+    para por qué usa un token propio en vez del API_TOKEN compartido."""
+    return HTMLResponse(PANEL_CONFIG_HTML)
+
+
+@app.get("/admin/config/actual", tags=["sistema"])
+async def config_actual(x_api_key: str | None = Header(default=None)):
+    """Valores actuales para precargar el formulario. Los secretos van
+    enmascarados (solo los últimos 4 caracteres) — nunca se devuelven en
+    texto plano una vez guardados."""
+    _verificar_token_config(x_api_key)
+    return {
+        "backend": _config.backend,
+        "odoo_url": _config.odoo_url,
+        "odoo_db": _config.odoo_db,
+        "odoo_usuario": _config.odoo_usuario,
+        "odoo_password_enmascarada": _enmascarar(_config.odoo_password),
+        "pago": _config.pago,
+        "wompi_public_key": _config.wompi_public_key,
+        "wompi_integrity_secret_enmascarada": _enmascarar(_config.wompi_integrity_secret),
+        "wompi_events_secret_enmascarada": _enmascarar(_config.wompi_events_secret),
+    }
+
+
+@app.post("/admin/config/probar-odoo", tags=["sistema"])
+async def probar_odoo(body: EntradaProbarOdoo, x_api_key: str | None = Header(default=None)):
+    """Prueba las credenciales de Odoo ANTES de guardarlas — si el plan del
+    cliente no tiene XML-RPC habilitado (pasa con Odoo Online gratuito), lo
+    dice acá en vez de romper producción en silencio al cambiar el backend."""
+    _verificar_token_config(x_api_key)
+    if not all([body.odoo_url, body.odoo_db, body.odoo_usuario, body.odoo_password]):
+        return {"ok": False, "detalle": "Faltan datos: URL, base de datos, usuario y contraseña."}
+
+    def _probar() -> dict:
+        import socket
+        import xmlrpc.client
+
+        anterior = socket.getdefaulttimeout()
+        socket.setdefaulttimeout(10)
+        try:
+            common = xmlrpc.client.ServerProxy(f"{body.odoo_url.rstrip('/')}/xmlrpc/2/common")
+            version = common.version()
+            uid = common.authenticate(body.odoo_db, body.odoo_usuario, body.odoo_password, {})
+            if not uid:
+                return {"ok": False, "detalle": "Odoo rechazó usuario/contraseña/base de datos."}
+            return {
+                "ok": True,
+                "detalle": f"Conectado — Odoo {version.get('server_version', '?')}.",
+            }
+        except Exception as e:
+            return {"ok": False, "detalle": f"No se pudo conectar: {e}"}
+        finally:
+            socket.setdefaulttimeout(anterior)
+
+    return await asyncio.to_thread(_probar)
+
+
+@app.post("/admin/config/guardar", tags=["sistema"])
+async def guardar_config(body: EntradaGuardarConfig, x_api_key: str | None = Header(default=None)):
+    """Guarda en Secret Manager y aplica los cambios al proceso en caliente
+    — sin esto, un cambio de credenciales necesitaría redeploy (ver
+    docstring de panel_config.py)."""
+    global _config
+    _verificar_token_config(x_api_key)
+
+    valores = {k: v for k, v in body.model_dump().items() if v}
+    if not valores:
+        return {"ok": False, "detalle": "No hay nada que guardar."}
+
+    try:
+        await asyncio.to_thread(guardar_config_mutable, valores)
+    except Exception as e:
+        return {"ok": False, "detalle": f"No se pudo guardar en Secret Manager: {e}"}
+
+    _config = obtener_config(recargar=True)
+    try:
+        obtener_backend(recargar=True)
+    except Exception as e:
+        return {
+            "ok": False,
+            "detalle": f"Se guardó, pero el backend no pudo reconstruirse: {e}",
+        }
+    return {"ok": True}
 
 
 @app.get("/pagos/pendientes", tags=["pagos"])

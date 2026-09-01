@@ -24,6 +24,11 @@ class Backend(ABC):
     def reemplazar_productos(self, productos: list[Producto]) -> int:
         """Sustituye el catálogo completo. Lo usa el sync de stock desde Odoo."""
 
+    def refrescar_cache(self) -> None:
+        """Mantenimiento opcional: releer del almacén lo que valga la pena tener
+        caliente en memoria (el catálogo). Los backends con lectura lenta
+        (Sheets) la implementan; los de memoria no la necesitan — no-op."""
+
     # --- clientes -------------------------------------------------------------
     @abstractmethod
     def listar_clientes(self) -> list[Cliente]: ...

@@ -1,0 +1,303 @@
+{
+  "version": "31.3.1",
+  "pages": [
+    {
+      "id": "A_Zr_IvwGK4rhcN_H2OA",
+      "name": "Página-1",
+      "cells": [
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-5",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-1",
+          "target": "I_jw0KRU2A4UrSTxjc0_-4"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-1",
+          "type": "node",
+          "parent": "1",
+          "label": "ingreso de chat de cualquier cosa"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-14",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-4",
+          "target": "I_jw0KRU2A4UrSTxjc0_-13"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-19",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-4",
+          "target": "I_jw0KRU2A4UrSTxjc0_-18"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-57",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-4",
+          "target": "I_jw0KRU2A4UrSTxjc0_-56"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-4",
+          "type": "node",
+          "parent": "1",
+          "label": "¡Hola! 😀¡Bienvenid@ a Importadoras Asociadas, expertos en la comercialización de autopartes, baterías, llantas y lubricantes! 🚘\nPara continuar con nuestra conversación es necesario que aceptes la política de protección de datos, conócela aquí: https://bit.ly/3SNdLCN",
+          "html": "<div>¡Hola! 😀¡Bienvenid@ a Importadoras Asociadas, expertos en la comercialización de autopartes, baterías, llantas y lubricantes! 🚘</div><div>Para continuar con nuestra conversación es necesario que aceptes la política de protección de datos, conócela aquí: https://bit.ly/3SNdLCN</div>"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-6",
+          "type": "node",
+          "parent": "1",
+          "label": "Debido a que no aceptaste nuestra política de datos personales, no es posible \ncontinuar con este chat. \n\nRecuerda 😉que También puedes encontrar el repuesto que necesitas a un clic en\n📱www.importadorasasociadas.com\n\n Gracias por contactarnos.",
+          "html": "<div>Debido a que no aceptaste nuestra política de datos personales, no es posible&nbsp;</div><div>continuar con este chat.&nbsp;</div><div><br></div><div>Recuerda 😉que También puedes encontrar el repuesto que necesitas a un clic en</div><div>📱www.importadorasasociadas.com</div><div><br></div><div>&nbsp;Gracias por contactarnos.</div>"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-22",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-9",
+          "target": "I_jw0KRU2A4UrSTxjc0_-21"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-9",
+          "type": "node",
+          "parent": "1",
+          "label": "⚠️Te recordamos que Importadoras asociadas solo recibe pagos a través de sus cuentas oficiales asociadas a su NIT. 🚫 No está autorizado el recaudo en cuentas bancarias de personas\n\n⚠️ Nuestro UNICO WhatsApp es 314 5545991, NO te contactaremos por ningún otro número",
+          "html": "<div>⚠️Te recordamos que Importadoras asociadas solo recibe pagos a través de sus cuentas oficiales asociadas a su NIT. 🚫 No está autorizado el recaudo en cuentas bancarias de personas</div><div><br></div><div>⚠️ Nuestro UNICO WhatsApp es 314 5545991, NO te contactaremos por ningún otro número</div>"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-15",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-13",
+          "target": "I_jw0KRU2A4UrSTxjc0_-9"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-13",
+          "type": "node",
+          "parent": "1",
+          "label": "acepto"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-20",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-18",
+          "target": "I_jw0KRU2A4UrSTxjc0_-6"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-18",
+          "type": "node",
+          "parent": "1",
+          "label": "no aceto"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-26",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-21",
+          "target": "I_jw0KRU2A4UrSTxjc0_-25"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-27",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-21",
+          "target": "I_jw0KRU2A4UrSTxjc0_-25"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-29",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-21",
+          "target": "I_jw0KRU2A4UrSTxjc0_-28"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-31",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-21",
+          "target": "I_jw0KRU2A4UrSTxjc0_-30"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-21",
+          "type": "node",
+          "parent": "1",
+          "label": "✅ Por favor selecciona la opción correspondiente a tu solicitud."
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-35",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-25",
+          "target": "I_jw0KRU2A4UrSTxjc0_-34"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-25",
+          "type": "node",
+          "parent": "1",
+          "label": "Quiero comprar"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-28",
+          "type": "node",
+          "parent": "1",
+          "label": "Seguimiento de pedidos"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-30",
+          "type": "node",
+          "parent": "1",
+          "label": "Info general pqrs"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-37",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-34",
+          "target": "I_jw0KRU2A4UrSTxjc0_-36"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-39",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-34",
+          "target": "I_jw0KRU2A4UrSTxjc0_-38"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-41",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-34",
+          "target": "I_jw0KRU2A4UrSTxjc0_-40"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-45",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-34",
+          "target": "I_jw0KRU2A4UrSTxjc0_-44"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-47",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-34",
+          "target": "I_jw0KRU2A4UrSTxjc0_-46"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-50",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-34",
+          "target": "I_jw0KRU2A4UrSTxjc0_-49"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-53",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-34",
+          "target": "I_jw0KRU2A4UrSTxjc0_-52"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-55",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-34",
+          "target": "I_jw0KRU2A4UrSTxjc0_-54"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-34",
+          "type": "node",
+          "parent": "1",
+          "label": "Ten en cuenta:\nPara seleccionar una opción del menú, responde solo con la marca de tu interés.",
+          "html": "<div>Ten en cuenta:</div><div>Para seleccionar una opción del menú, responde solo con la marca de tu interés.</div>"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-61",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-36",
+          "target": "I_jw0KRU2A4UrSTxjc0_-60"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-36",
+          "type": "node",
+          "parent": "1",
+          "label": "Bateías para carro"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-38",
+          "type": "node",
+          "parent": "1",
+          "label": "Chrvolet isuzu suzki"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-40",
+          "type": "node",
+          "parent": "1",
+          "label": "Renault"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-44",
+          "type": "node",
+          "parent": "1",
+          "label": "Mazda-ford"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-46",
+          "type": "node",
+          "parent": "1",
+          "label": "Volkswagen"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-49",
+          "type": "node",
+          "parent": "1",
+          "label": "Hyundai-KIA-NissanToyota"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-52",
+          "type": "node",
+          "parent": "1",
+          "label": "Regresar"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-54",
+          "type": "node",
+          "parent": "1",
+          "label": "Cerrar"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-59",
+          "type": "edge",
+          "parent": "1",
+          "source": "I_jw0KRU2A4UrSTxjc0_-56",
+          "target": "I_jw0KRU2A4UrSTxjc0_-58"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-56",
+          "type": "node",
+          "parent": "1",
+          "label": "Luego de tiempo sin responder"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-58",
+          "type": "node",
+          "parent": "1",
+          "label": "Estimado cliente,\nNuestro chat está próximo a cerrarse debido a la inactividad.\nQueremos ayudarte a completar tu proceso, por lo que te invitamos a seleccionar una de las opciones disponibles para continuar.\nRecuerda que también puedes realizar tu compra de forma fácil y segura en nuestra tienda online:\n👉 https://www.importadorasasociadas.com\n¡Será un gusto atenderte!",
+          "html": "<div>Estimado cliente,</div><div><span style=\"background-color: transparent; color: light-dark(rgb(0, 0, 0), rgb(255, 255, 255));\">Nuestro chat está próximo a cerrarse debido a la inactividad.</span></div><div><span style=\"background-color: transparent; color: light-dark(rgb(0, 0, 0), rgb(255, 255, 255));\">Queremos ayudarte a completar tu proceso, por lo que te invitamos a seleccionar una de las opciones disponibles para continuar.</span></div><div><span style=\"background-color: transparent; color: light-dark(rgb(0, 0, 0), rgb(255, 255, 255));\">Recuerda que también puedes realizar tu compra de forma fácil y segura en nuestra tienda online:</span></div><div>👉 https://www.importadorasasociadas.com</div><div><span style=\"background-color: transparent; color: light-dark(rgb(0, 0, 0), rgb(255, 255, 255));\">¡Será un gusto atenderte!</span></div>"
+        },
+        {
+          "id": "I_jw0KRU2A4UrSTxjc0_-60",
+          "type": "node",
+          "parent": "1",
+          "label": "Por favor dime que repuesto necesitas y me confirmas la siguiente información:\n\nMarca\n\nNumero Vin (Lo encuentras en la Matricula de propiedad o en el SOAT) o si deseas \nme compartes la foto de la matricula para consultar el articulo adecuado para tu \nvehículo",
+          "html": "<div>Por favor dime que repuesto necesitas y me confirmas la siguiente información:</div><div><br></div><div>Marca</div><div><br></div><div>Numero Vin (Lo encuentras en la Matricula de propiedad o en el SOAT) o si deseas&nbsp;</div><div>me compartes la foto de la matricula para consultar el articulo adecuado para tu&nbsp;</div><div>vehículo</div>"
+        }
+      ]
+    }
+  ]
+}

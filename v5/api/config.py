@@ -321,11 +321,41 @@ class Config:
         default_factory=lambda: _txt("N8N_NOTIFICAR_TOKEN", "")
     )
     api_token: str = field(default_factory=lambda: _txt("API_TOKEN", ""))
+    # Token propio de /admin/config — separado de api_token a propósito: ese
+    # token lo comparten n8n, el webhook de Odoo y el panel de pagos, y no
+    # debería alcanzar para reescribir credenciales de pago.
+    config_admin_token: str = field(
+        default_factory=lambda: _txt("CONFIG_ADMIN_TOKEN", "")
+    )
 
     def __post_init__(self) -> None:
         # En modo simulado nada externo debe intentar conectarse.
         if self.modo_simulado:
             self.backend = "memoria"
+        else:
+            self._aplicar_config_mutable()
+
+    def _aplicar_config_mutable(self) -> None:
+        """Odoo, Wompi y qué backend/pasarela está activo se pueden cambiar
+        sin redeploy desde `/admin/config`, que los guarda en Secret Manager
+        (ver `secretos.py`). Si no hay proyecto configurado, si el secreto
+        no existe todavía, o si Secret Manager no responde, se sigue
+        exactamente con lo que vino de las variables de entorno — nunca
+        debe tumbar el arranque."""
+        try:
+            from .secretos import leer_config_mutable
+
+            mutable = leer_config_mutable()
+        except Exception:
+            return
+        for campo in (
+            "backend", "odoo_url", "odoo_db", "odoo_usuario", "odoo_password",
+            "pago", "wompi_public_key", "wompi_integrity_secret",
+            "wompi_events_secret",
+        ):
+            valor = mutable.get(campo)
+            if valor:
+                setattr(self, campo, valor)
 
     @property
     def proveedores(self) -> list[ProveedorIA]:

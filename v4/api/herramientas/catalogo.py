@@ -99,15 +99,48 @@ def productos_disponibles(backend: Backend) -> list[Producto]:
     return salida
 
 
-def buscar(backend: Backend, consulta: str, limite: int = MAX_RESULTADOS) -> list[Producto]:
+def parsear_sinonimos(config_str: str) -> list[set[str]]:
+    """Convierte 'a,b;c,d' en [{a,b}, {c,d}], todo normalizado."""
+    grupos: list[set[str]] = []
+    for grupo in (config_str or "").split(";"):
+        terminos = {normalizar(t) for t in grupo.split(",") if t.strip()}
+        if len(terminos) > 1:
+            grupos.append(terminos)
+    return grupos
+
+
+def expandir_sinonimos(consulta: str, grupos: list[set[str]]) -> str:
+    """Agrega a la consulta los sinónimos de los términos que aparecen.
+
+    Así 'balatas hyundai' pasa a incluir 'pastilla antiruido hd', que es como
+    de verdad están escritos los productos en el catálogo.
+    """
+    if not grupos:
+        return consulta
+    presentes = set(normalizar(consulta).split())
+    extra: set[str] = set()
+    for grupo in grupos:
+        if presentes & grupo:
+            extra |= grupo - presentes
+    if not extra:
+        return consulta
+    return f"{consulta} {' '.join(sorted(extra))}"
+
+
+def buscar(backend: Backend, consulta: str,
+           limite: int = MAX_RESULTADOS) -> tuple[list[Producto], bool]:
+    """Devuelve (productos, exacto). `exacto=False` cuando nada superó el
+    umbral y se está devolviendo lo más parecido como cortesía — el bot debe
+    decirlo con honestidad en vez de presentarlo como coincidencia segura."""
     candidatos = productos_disponibles(backend)
     puntuados = [(puntuar(consulta, p), p) for p in candidatos]
     filtrados = [(s, p) for s, p in puntuados if s >= UMBRAL]
+    exacto = bool(filtrados)
     # Sin coincidencias claras se devuelve lo mejor que haya, no el catálogo entero.
     if not filtrados:
         filtrados = sorted(puntuados, key=lambda x: x[0], reverse=True)[:3]
     filtrados.sort(key=lambda x: (-x[0], -x[1].disponible))
-    return [p for _, p in filtrados[:limite]]
+    return [p for _, p in filtrados[:limite]], exacto
 
 
 def buscar_uno(backend: Backend, referencia: str) -> Producto | None:
@@ -132,7 +165,9 @@ class EntradaConsultarStock(BaseModel):
 
 
 def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
-    encontrados = buscar(ctx.backend, entrada.consulta)
+    grupos = parsear_sinonimos(ctx.config.negocio_sinonimos)
+    consulta = expandir_sinonimos(entrada.consulta, grupos)
+    encontrados, exacto = buscar(ctx.backend, consulta)
     if not encontrados:
         return "No hay nada en el inventario que se parezca a eso."
 
@@ -141,6 +176,15 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
     for p in encontrados:
         estado = f"{p.disponible} disponibles" if p.disponible > 0 else "AGOTADO"
         lineas.append(f"{p.name} (ref {p.default_code}): {moneda}{p.list_price:g}, {estado}")
+
+    # Cuando no hubo match real, avisar al modelo para que no lo presente como
+    # si fuera justo lo que pidió el cliente.
+    if entrada.consulta and not exacto:
+        cabeza = (
+            f"No encontré algo exacto para «{entrada.consulta}». "
+            "Lo más parecido que hay (dilo así, no como coincidencia segura):\n"
+        )
+        return cabeza + "\n".join(lineas)
 
     total = len(productos_disponibles(ctx.backend))
     cola = ""

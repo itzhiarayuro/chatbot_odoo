@@ -86,7 +86,7 @@ class BackendSheets(Backend):
     nombre = "sheets"
 
     def __init__(self, documento_id: str, credenciales_json: str = "",
-                 ttl_cache_s: float = 20.0) -> None:
+                 ttl_cache_s: float = 45.0) -> None:
         if not documento_id:
             raise ValueError("Falta SHEETS_DOCUMENTO_ID")
         self.documento_id = documento_id
@@ -124,13 +124,19 @@ class BackendSheets(Backend):
             if guardado and (ahora_s - guardado[0]) < self._ttl:
                 return guardado[1]
 
-        respuesta = (
-            self._api()
-            .spreadsheets()
-            .values()
-            .get(spreadsheetId=self.documento_id, range=f"{pestana}!A:Z")
-            .execute()
-        )
+        # httplib2 (por debajo del cliente de Google) NO es thread-safe: si el
+        # refresco de catálogo en segundo plano y una petición de chat leen a la
+        # vez, comparten la misma conexión y la corrompen ('NoneType' has no
+        # attribute 'read' → SIGABRT que tumba el contenedor). El mismo candado
+        # de las escrituras serializa toda la I/O de Sheets sobre un solo hilo.
+        with self._candado:
+            respuesta = (
+                self._api()
+                .spreadsheets()
+                .values()
+                .get(spreadsheetId=self.documento_id, range=f"{pestana}!A:Z")
+                .execute(num_retries=3)
+            )
         filas = respuesta.get("values", [])
         if not filas:
             self._cache[pestana] = (ahora_s, [])
@@ -148,8 +154,11 @@ class BackendSheets(Backend):
         return registros
 
     def _escribir_todo(self, pestana: str, registros: list[dict]) -> None:
-        """Reescribe la pestaña completa. A escala de demo es lo más simple y
-        evita las condiciones de carrera de escribir por número de fila."""
+        """Reescribe la pestaña completa. Escribe PRIMERO y limpia el excedente
+        DESPUÉS: si la segunda llamada falla (p. ej. cuota 429), la hoja queda
+        con filas de más (recuperable en el próximo flush) en vez de vacía. El
+        orden inverso —limpiar y luego escribir— dejaba la hoja completamente
+        vacía cuando el `update` fallaba, y así se perdió el catálogo una vez."""
         cabecera = CABECERAS[pestana]
         valores = [cabecera]
         for r in registros:
@@ -157,16 +166,28 @@ class BackendSheets(Backend):
 
         with self._candado:
             api = self._api().spreadsheets().values()
-            api.clear(spreadsheetId=self.documento_id, range=f"{pestana}!A:Z").execute()
+            # 1. Sobrescribir desde A1 con los datos nuevos (in situ, no borra).
             api.update(
                 spreadsheetId=self.documento_id,
                 range=f"{pestana}!A1",
                 valueInputOption="RAW",
                 body={"values": valores},
-            ).execute()
+            ).execute(num_retries=3)
+            # 2. Borrar solo las filas que sobran debajo (cuando el catálogo
+            #    nuevo es más corto que el anterior).
+            api.clear(
+                spreadsheetId=self.documento_id,
+                range=f"{pestana}!A{len(valores) + 1}:Z",
+            ).execute(num_retries=3)
         self._cache.pop(pestana, None)
 
     # --- catálogo -------------------------------------------------------------
+    def refrescar_cache(self) -> None:
+        """Fuerza la relectura del catálogo para renovar el caché. La API la
+        llama en segundo plano cada pocos segundos, de modo que las búsquedas
+        del chat siempre leen de memoria (rápido) en vez de esperar a Sheets."""
+        self._leer("Stock_Real", usar_cache=False)
+
     def listar_productos(self) -> list[Producto]:
         salida = []
         for r in self._leer("Stock_Real"):
