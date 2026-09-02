@@ -125,6 +125,17 @@ class AlmacenFirestore(AlmacenEventos):
         atribuciones.sort(key=lambda a: a.creada_en)
         return atribuciones
 
+    def listar_atribuciones_por_pedido(self, pedido_id: str) -> list[Atribucion]:
+        if not pedido_id:
+            return []
+        docs = (
+            self._db()
+            .collection(COLECCION_ATRIBUCIONES)
+            .where(filter=_igual("pedido_id", pedido_id))
+            .stream()
+        )
+        return [Atribucion(**d.to_dict()) for d in docs]
+
 
 def _igual(campo: str, valor):
     from google.cloud.firestore_v1.base_query import FieldFilter

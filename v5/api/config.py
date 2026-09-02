@@ -339,6 +339,12 @@ class Config:
     config_admin_token: str = field(
         default_factory=lambda: _txt("CONFIG_ADMIN_TOKEN", "")
     )
+    # Origen del panel comercial (React/Next, hosting aparte) para el que se
+    # habilita CORS en /analitica/*. Vacío = CORS deshabilitado — /panel y
+    # /admin/config no lo necesitan porque los sirve esta misma API.
+    panel_analitica_origen: str = field(
+        default_factory=lambda: _txt("PANEL_ANALITICA_ORIGEN", "")
+    )
 
     def __post_init__(self) -> None:
         # En modo simulado nada externo debe intentar conectarse.

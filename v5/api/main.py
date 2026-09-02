@@ -17,6 +17,7 @@ import hmac
 import logging
 import re
 import time
+from datetime import datetime
 from typing import Any
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -30,6 +31,14 @@ from .canales.notificador import Notificador
 from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica, tick_reservas
 from .config import Config, obtener_config
 from .eventos import obtener_registro_eventos, recortar
+from .eventos.lecturas import (
+    calcular_atribucion_agregada,
+    calcular_cross_sell,
+    calcular_embudo,
+    detalle_cliente,
+    detalle_conversacion,
+    listar_conversaciones,
+)
 from .eventos.modelos import TipoEvento
 from .flujo import (
     gate_consentimiento,
@@ -166,6 +175,20 @@ app = FastAPI(
     version="5.0.0",
     lifespan=_ciclo_de_vida,
 )
+
+# CORS solo para /analitica/*, y solo si se configuró el origen del panel
+# (React/Next, hosting aparte). /panel y /admin/config no lo necesitan: los
+# sirve esta misma API (mismo origen).
+_origen_panel = Config().panel_analitica_origen
+if _origen_panel:
+    from fastapi.middleware.cors import CORSMiddleware
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[_origen_panel],
+        allow_methods=["GET"],
+        allow_headers=["x-api-key"],
+    )
 
 # ---------------------------------------------------------------------------
 # Modelos de request / response
@@ -1462,6 +1485,93 @@ async def stock_sync(
             _flush_task = asyncio.create_task(_flush_tras_pausa(backend))
 
     return {"ok": True, "encolados": len(entrantes)}
+
+
+# ---------------------------------------------------------------------------
+# /analitica/* — lectura para el panel comercial (React/Next aparte)
+# ---------------------------------------------------------------------------
+# Mismo token que /admin/config (CONFIG_ADMIN_TOKEN), no el compartido con
+# n8n/Odoo: la analítica del negocio no debería abrirse con la misma llave
+# que usa un webhook de sincronización de stock.
+
+
+def _parsear_fecha(valor: str | None) -> datetime | None:
+    if not valor:
+        return None
+    try:
+        return datetime.fromisoformat(valor)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Fecha inválida: {valor!r} (usa ISO 8601, ej. 2026-09-01T00:00:00)",
+        )
+
+
+@app.get("/analitica/embudo", tags=["analítica"])
+async def analitica_embudo(
+    desde: str | None = None, hasta: str | None = None,
+    x_api_key: str | None = Header(default=None),
+):
+    _verificar_token_config(x_api_key)
+    almacen = obtener_registro_eventos().almacen
+    return calcular_embudo(almacen, _parsear_fecha(desde), _parsear_fecha(hasta))
+
+
+@app.get("/analitica/atribucion", tags=["analítica"])
+async def analitica_atribucion(
+    desde: str | None = None, hasta: str | None = None,
+    x_api_key: str | None = Header(default=None),
+):
+    _verificar_token_config(x_api_key)
+    almacen = obtener_registro_eventos().almacen
+    return calcular_atribucion_agregada(almacen, _parsear_fecha(desde), _parsear_fecha(hasta))
+
+
+@app.get("/analitica/cross-sell", tags=["analítica"])
+async def analitica_cross_sell(
+    desde: str | None = None, hasta: str | None = None,
+    x_api_key: str | None = Header(default=None),
+):
+    _verificar_token_config(x_api_key)
+    almacen = obtener_registro_eventos().almacen
+    return calcular_cross_sell(almacen, _parsear_fecha(desde), _parsear_fecha(hasta))
+
+
+@app.get("/analitica/conversaciones", tags=["analítica"])
+async def analitica_conversaciones(
+    desde: str | None = None, hasta: str | None = None, limite: int = 200,
+    x_api_key: str | None = Header(default=None),
+):
+    _verificar_token_config(x_api_key)
+    almacen = obtener_registro_eventos().almacen
+    return listar_conversaciones(almacen, _parsear_fecha(desde), _parsear_fecha(hasta), limite)
+
+
+@app.get("/analitica/conversaciones/{conversacion_id}", tags=["analítica"])
+async def analitica_conversacion_detalle(
+    conversacion_id: str,
+    x_api_key: str | None = Header(default=None),
+):
+    _verificar_token_config(x_api_key)
+    almacen = obtener_registro_eventos().almacen
+    detalle = detalle_conversacion(almacen, conversacion_id)
+    if not detalle:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Conversación no encontrada")
+    return detalle
+
+
+@app.get("/analitica/clientes/{cliente_id}", tags=["analítica"])
+async def analitica_cliente_detalle(
+    cliente_id: str,
+    x_api_key: str | None = Header(default=None),
+):
+    _verificar_token_config(x_api_key)
+    detalle = detalle_cliente(obtener_backend(), cliente_id)
+    if not detalle:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Cliente no encontrado")
+    return detalle
 
 
 # ---------------------------------------------------------------------------

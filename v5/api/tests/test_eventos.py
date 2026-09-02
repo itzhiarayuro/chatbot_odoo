@@ -44,6 +44,9 @@ class _AlmacenQueSiempreFalla(AlmacenEventos):
     def listar_atribuciones(self, **kwargs) -> list[Atribucion]:
         raise RuntimeError("Firestore no responde")
 
+    def listar_atribuciones_por_pedido(self, pedido_id: str) -> list[Atribucion]:
+        raise RuntimeError("Firestore no responde")
+
 
 def test_registro_nunca_rompe_si_el_almacen_falla():
     """Sin loop corriendo (el caso de este test): se escribe en el acto, y si

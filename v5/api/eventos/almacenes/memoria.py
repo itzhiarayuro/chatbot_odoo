@@ -71,3 +71,8 @@ class AlmacenMemoria(AlmacenEventos):
         if hasta:
             salida = [a for a in salida if a.creada_en <= hasta]
         return salida[:limite]
+
+    def listar_atribuciones_por_pedido(self, pedido_id: str) -> list[Atribucion]:
+        if not pedido_id:
+            return []
+        return [a for a in self._atribuciones if a.pedido_id == pedido_id]

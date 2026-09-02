@@ -56,3 +56,6 @@ class AlmacenEventos(ABC):
         hasta: datetime | None = None,
         limite: int = 1000,
     ) -> list[Atribucion]: ...
+
+    @abstractmethod
+    def listar_atribuciones_por_pedido(self, pedido_id: str) -> list[Atribucion]: ...
