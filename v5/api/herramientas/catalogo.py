@@ -16,6 +16,7 @@ from rapidfuzz.distance import Indel
 from pydantic import BaseModel, Field
 
 from ..backends.base import Backend
+from ..eventos.modelos import TipoEvento
 from ..inventario import inferir_anios
 from ..modelos import ESTADOS_QUE_RESERVAN, Producto
 from ..precios import precio_para
@@ -509,6 +510,18 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
 
     grupos = parsear_sinonimos(ctx.config.negocio_sinonimos)
     consulta = expandir_sinonimos(entrada.consulta, grupos)
+    ctx.registro.emitir_de_cliente(
+        TipoEvento.PRODUCTO_BUSCADO,
+        ctx.cliente,
+        actor="cliente",
+        metadata={
+            "consulta": entrada.consulta,
+            "marca": entrada.marca,
+            "modelo": entrada.modelo,
+            "categoria": entrada.categoria,
+            "anio": entrada.anio,
+        },
+    )
     encontrados, exacto = buscar(
         ctx.backend, consulta,
         marca=entrada.marca, modelo=entrada.modelo,
@@ -533,6 +546,19 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
         sustituto = bool(encontrados)
 
     if not encontrados:
+        ctx.registro.emitir_de_cliente(
+            TipoEvento.PRODUCTO_SIN_RESULTADO,
+            ctx.cliente,
+            actor="ia",
+            metadata={
+                "consulta": entrada.consulta,
+                "modelo": entrada.modelo,
+                "anio": entrada.anio,
+                # Una búsqueda sin resultado con vehículo dado es la señal más
+                # valiosa del canal: demanda real que el inventario no cubre.
+                "con_vehiculo": hay_vehiculo,
+            },
+        )
         if hay_vehiculo:
             veh = " ".join(
                 t for t in (entrada.modelo, str(entrada.anio) if entrada.anio else "") if t
@@ -542,6 +568,17 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
                 "línea propia. ¿Quieres que revise otro modelo o año?"
             )
         return "No hay existencias de eso ahora mismo."
+
+    ctx.registro.emitir_de_cliente(
+        TipoEvento.SUSTITUCION_OFRECIDA if sustituto else TipoEvento.PRODUCTO_ENCONTRADO,
+        ctx.cliente,
+        actor="ia",
+        metadata={
+            "consulta": entrada.consulta,
+            "referencias": [p.default_code for p in encontrados],
+            "exacto": exacto,
+        },
+    )
 
     # La gran mayoría de productos no tiene año cargado (aplica a cualquiera:
     # anio_desde=anio_hasta=0) — pedirlo siempre por adelantado es fricción

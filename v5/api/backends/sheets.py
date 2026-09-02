@@ -71,6 +71,7 @@ CABECERAS: dict[str, list[str]] = {
         "registro_paso", "confirmar_nuevo", "esperando_tipo_documento",
         "tipo_documento_declarado",
         "kyc_verificado", "kyc_campo_pendiente", "kyc_intentos", "perfil_cargado",
+        "conversacion_id",
     ],
     "Carritos": [
         "telefono", "default_code", "name", "qty", "precio_unitario", "actualizado_en",
@@ -332,6 +333,7 @@ def cliente_desde_fila(fila: dict) -> Cliente:
         kyc_campo_pendiente=str(fila.get("kyc_campo_pendiente", "")).strip(),
         kyc_intentos=int(_num(fila.get("kyc_intentos"))),
         perfil_cargado=_booleano(fila.get("perfil_cargado")),
+        conversacion_id=str(fila.get("conversacion_id", "")).strip(),
     )
 
 
@@ -371,6 +373,7 @@ def fila_desde_cliente(cliente: Cliente) -> dict:
         "kyc_campo_pendiente": cliente.kyc_campo_pendiente,
         "kyc_intentos": cliente.kyc_intentos,
         "perfil_cargado": "true" if cliente.perfil_cargado else "false",
+        "conversacion_id": cliente.conversacion_id,
     }
 
 

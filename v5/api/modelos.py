@@ -246,6 +246,11 @@ class Cliente(BaseModel):
     # se vuelve a pedir confirmación en vez de arrastrar un "sí" viejo.
     pedido_por_confirmar_hash: str = ""
     pedido_por_confirmar_resumen: str = ""
+    # --- v5: trazabilidad ------------------------------------------------------
+    # Hilo que une todos los eventos de una misma gestión comercial
+    # (conversación → cotización → pedido → pago → venta). Se renueva cuando el
+    # cliente vuelve tras un silencio largo — ver `conversacion_ventana_minutos`.
+    conversacion_id: str = ""
 
     @property
     def identificado(self) -> bool:

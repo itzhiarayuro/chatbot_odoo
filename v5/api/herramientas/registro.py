@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel
 
 from ..backends.base import Backend
 from ..config import Config
 from ..modelos import Cliente, Mensaje
+
+if TYPE_CHECKING:
+    from ..eventos.registro import RegistroEventos
+
+
+def _registro_por_defecto() -> "RegistroEventos":
+    # Import diferido: `eventos/__init__.py` importa config y modelos, y este
+    # módulo lo cargan las herramientas — resolverlo acá evita el ciclo.
+    from ..eventos import obtener_registro_eventos
+
+    return obtener_registro_eventos()
 
 
 @dataclass
@@ -26,6 +37,13 @@ class Contexto:
     cliente: Cliente
     # Mensajes para el vendedor u otros destinatarios que las herramientas generan.
     avisos: list[Mensaje] = field(default_factory=list)
+    # Trazabilidad: las herramientas registran acá lo que de verdad hicieron
+    # (se buscó, se ofreció, se creó el pedido). Emitir un evento nunca puede
+    # romper la herramienta — ver `eventos/registro.py`. En tests se puede
+    # inyectar uno aislado para no compartir el singleton entre casos.
+    registro: "RegistroEventos" = field(
+        default_factory=lambda: _registro_por_defecto()
+    )
     # True si el texto CRUDO del cliente en este turno fue un "sí" determinista
     # (ver flujo.interpretar_si_no) — lo fija main.py antes de correr el
     # agente. registrar_pedido lo exige para pasar de "aquí está el resumen"

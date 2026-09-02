@@ -18,6 +18,8 @@ from pydantic import BaseModel, Field
 from datetime import timedelta
 
 from ..documentos import comprobante_pedido, cotizacion
+from ..eventos.modelos import TipoEvento
+from ..eventos.registro import recortar
 from ..flujo import MENSAJE_CUPO_INSUFICIENTE
 from ..logistica.bodegas import obtener_bodega, resolver_bodega
 from ..modelos import (
@@ -176,6 +178,12 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
 
     lineas, problema = _lineas_desde(ctx, entrada.items)
     if problema:
+        ctx.registro.emitir_de_cliente(
+            TipoEvento.PEDIDO_RECHAZADO_POR_STOCK,
+            ctx.cliente,
+            actor="sistema",
+            metadata={"detalle": recortar(problema)},
+        )
         return problema
 
     duplicado = _pedido_duplicado(ctx, lineas)
@@ -226,6 +234,15 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
     # Validación de cupo (solo crédito): el total final, ya con flete, no puede
     # superar el cupo disponible del cliente. Contado no pasa por acá.
     if ctx.cliente.tipo == TipoCliente.CREDITO and pedido.total > ctx.cliente.cupo_credito:
+        ctx.registro.emitir_de_cliente(
+            TipoEvento.PEDIDO_RECHAZADO_POR_CUPO,
+            ctx.cliente,
+            actor="sistema",
+            metadata={
+                "total_pedido": pedido.total,
+                "cupo_credito": ctx.cliente.cupo_credito,
+            },
+        )
         return MENSAJE_CUPO_INSUFICIENTE.format(
             cupo_credito=ctx.cliente.cupo_credito,
             total_pedido=pedido.total,
@@ -266,6 +283,21 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         enviar_codigo(config, ctx.cliente.correo, codigo_2fa, numero)
 
     ctx.backend.guardar_pedido(pedido)
+    ctx.registro.emitir_de_cliente(
+        TipoEvento.PEDIDO_CREADO,
+        ctx.cliente,
+        actor="ia",
+        pedido_id=pedido.pedido_id,
+        metadata={
+            "total": pedido.total,
+            "subtotal": pedido.subtotal,
+            "flete": pedido.flete,
+            "lineas": [
+                {"referencia": l.default_code, "qty": l.qty, "subtotal": l.subtotal}
+                for l in pedido.lineas
+            ],
+        },
+    )
 
     # El carrito ya se convirtió en pedido: se vacía para que no se pida doble.
     carrito = ctx.backend.leer_carrito(ctx.telefono)
@@ -287,6 +319,13 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
 
     if config.pago == "wompi":
         link = generar_link(config, pedido.pedido_id, pedido.total)
+        ctx.registro.emitir_de_cliente(
+            TipoEvento.PAGO_LINK_GENERADO,
+            ctx.cliente,
+            actor="sistema",
+            pedido_id=pedido.pedido_id,
+            metadata={"total": pedido.total, "pasarela": "wompi"},
+        )
         texto_pago = (
             f"Comprobante del pedido {numero} — {desglose}.\n"
             f"Para pagar (Nequi, PSE o Bancolombia): {link}\n"
@@ -469,6 +508,20 @@ def _cotizar(entrada: EntradaCotizacion, ctx: Contexto):
     texto = f"Cotización {numero} — Total {config.moneda}{carrito.total:,.0f}"
     if entrada.nota:
         texto += f"\n{entrada.nota}"
+
+    ctx.registro.emitir_de_cliente(
+        TipoEvento.COTIZACION_GENERADA,
+        ctx.cliente,
+        actor="ia",
+        pedido_id=numero,
+        metadata={
+            "total": carrito.total,
+            "lineas": [
+                {"referencia": l.default_code, "qty": l.qty, "subtotal": l.subtotal}
+                for l in carrito.lineas
+            ],
+        },
+    )
 
     return (
         f"Cotización {numero} enviada al cliente en PDF por "

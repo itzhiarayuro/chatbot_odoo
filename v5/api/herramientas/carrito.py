@@ -10,7 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ..modelos import Carrito, LineaPedido, ahora
+from ..eventos.modelos import TipoEvento
+from ..modelos import Carrito, LineaPedido, ahora, redondear
 from ..precios import precio_para
 from .catalogo import buscar, buscar_uno
 from .registro import Contexto, Herramienta
@@ -108,9 +109,25 @@ def _carrito(entrada: EntradaCarrito, ctx: Contexto) -> str:
             precio_unitario=precio_para(producto.list_price, cond),
         )
     )
+    total_antes = carrito.total
     carrito.lineas = otras
     carrito.actualizado_en = ahora()
     ctx.backend.escribir_carrito(carrito)
+    ctx.registro.emitir_de_cliente(
+        TipoEvento.CARRITO_ACTUALIZADO,
+        ctx.cliente,
+        actor="cliente",
+        metadata={
+            "accion": "agregar",
+            "referencia": producto.default_code,
+            "qty": entrada.qty,
+            "total_antes": total_antes,
+            "total_despues": carrito.total,
+            # El delta es lo que permite medir cuánto sumó de verdad una
+            # sugerencia aceptada, en vez de acreditarle el pedido entero.
+            "delta": redondear(carrito.total - total_antes),
+        },
+    )
     return f"Listo, quedaron {entrada.qty} de {producto.name}.\n{resumir(carrito, moneda)}"
 
 

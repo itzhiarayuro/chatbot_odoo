@@ -20,6 +20,10 @@ import httpx
 from .backends.base import Backend
 from .config import Config
 from .documentos import factura as factura_pdf
+from .eventos import obtener_registro_eventos
+from .eventos.atribucion import atribuir_venta
+from .eventos.modelos import TipoEvento
+from .eventos.registro import RegistroEventos
 from .logistica import simulador
 from .modelos import EstadoPedido, Mensaje, Pedido, ahora
 from .seguridad.otp import enviar_factura
@@ -29,6 +33,21 @@ log = logging.getLogger(__name__)
 
 class ErrorFacturacion(Exception):
     pass
+
+
+def _emitir_pedido(registro: RegistroEventos, tipo: TipoEvento, pedido: Pedido,
+                   metadata: dict | None = None) -> None:
+    """Evento anclado a un pedido. El pedido no guarda `conversacion_id`, así
+    que el hilo con la conversación se reconstruye por `pedido_id`, que es la
+    misma referencia que viaja a Wompi."""
+    registro.emitir(
+        tipo,
+        telefono=pedido.telefono,
+        canal=pedido.canal,
+        pedido_id=pedido.pedido_id,
+        actor="sistema",
+        metadata=metadata or {},
+    )
 
 
 # --- facturación --------------------------------------------------------------
@@ -119,12 +138,14 @@ def pedido_pendiente_de_pago(backend: Backend, telefono: str,
 
 
 async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
-                        referencia: str = "", aprobado: bool | None = None
+                        referencia: str = "", aprobado: bool | None = None,
+                        registro: "RegistroEventos | None" = None,
                         ) -> tuple[Pedido, list[Mensaje]]:
     """Valida el pago, factura y despacha. Devuelve los mensajes a enviar."""
     if aprobado is None:
         aprobado = config.pago_autovalidar
 
+    registro = registro or obtener_registro_eventos()
     pedido.pago_referencia = referencia or pedido.pago_referencia
     mensajes: list[Mensaje] = []
 
@@ -165,6 +186,10 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
     pedido.estado = EstadoPedido.PAGADO
     pedido.pago_validado_en = ahora()
     backend.guardar_pedido(pedido)
+    _emitir_pedido(
+        registro, TipoEvento.PAGO_CONFIRMADO, pedido,
+        metadata={"total": pedido.total, "referencia": pedido.pago_referencia},
+    )
 
     if pedido.requiere_2fa and not pedido.dosfa_verificado:
         mensajes.append(
@@ -194,22 +219,35 @@ async def procesar_pago(config: Config, backend: Backend, pedido: Pedido,
             )
         return pedido, mensajes
 
-    mensajes.extend(await facturar_y_notificar(config, backend, pedido))
+    mensajes.extend(await facturar_y_notificar(config, backend, pedido, registro=registro))
     return pedido, mensajes
 
 
-async def facturar_y_notificar(config: Config, backend: Backend, pedido: Pedido) -> list[Mensaje]:
+async def facturar_y_notificar(config: Config, backend: Backend, pedido: Pedido,
+                               registro: "RegistroEventos | None" = None) -> list[Mensaje]:
     """Emite la factura, la manda por chat y por correo (si el cliente tiene
     uno), y libera el despacho. Se llama una sola vez por pedido: desde
     `procesar_pago` directo (cuando no hace falta esperar 2FA) o desde
     `herramientas/seguridad.py` en cuanto se verifica el código (cuando sí
     hace falta)."""
+    registro = registro or obtener_registro_eventos()
     mensajes: list[Mensaje] = []
     pdf, nombre, numero = await emitir_factura(config, backend, pedido)
     pedido.factura_numero = numero
     pedido.facturado_en = ahora()
     pedido.estado = EstadoPedido.FACTURADO
     backend.guardar_pedido(pedido)
+    # La venta se da por cerrada acá: pago completo y 2FA resuelto. Es el
+    # disparador de la atribución (de dónde vino este negocio).
+    _emitir_pedido(
+        registro, TipoEvento.VENTA_CONFIRMADA, pedido,
+        metadata={"total": pedido.total, "factura": numero},
+    )
+    _emitir_pedido(
+        registro, TipoEvento.FACTURA_EMITIDA, pedido,
+        metadata={"factura": numero, "total_con_iva": pedido.total_con_iva(config.iva_pct)},
+    )
+    atribuir_venta(registro, backend, pedido)
 
     mensajes.append(
         Mensaje(
@@ -274,6 +312,10 @@ def iniciar_despacho(config: Config, backend: Backend, pedido: Pedido) -> list[M
             )
     pedido.despachado = True
     backend.guardar_pedido(pedido)
+    _emitir_pedido(
+        obtener_registro_eventos(), TipoEvento.DESPACHO_LIBERADO, pedido,
+        metadata={"bodega": pedido.bodega_asignada},
+    )
     return mensajes
 
 
@@ -298,6 +340,12 @@ def tick_reservas(config: Config, backend: Backend) -> list[Mensaje]:
         pedido.estado = EstadoPedido.EXPIRADO
         backend.guardar_pedido(pedido)
         abono = pedido.total_pagado_confirmado
+        # Semilla de recuperación: un pedido que expiró es una venta que casi
+        # ocurre, y es lo que después alimenta las oportunidades de rescate.
+        _emitir_pedido(
+            obtener_registro_eventos(), TipoEvento.RESERVA_EXPIRADA, pedido,
+            metadata={"total": pedido.total, "abono": abono},
+        )
         if abono > 0:
             # Había plata abonada: no se le dice al cliente "listo, chao" como
             # si no hubiera pagado nada — se le avisa que su abono queda a favor

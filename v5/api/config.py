@@ -121,6 +121,18 @@ class Config:
     # --- switches principales -------------------------------------------------
     modo_simulado: bool = field(default_factory=lambda: _bool("MODO_SIMULADO", False))
     backend: str = field(default_factory=lambda: _txt("BACKEND", "sheets").lower())
+    # Dónde se guardan los eventos del canal (trazabilidad y atribución).
+    # Sheets no es opción: un log append-only revienta su cuota y no agrega.
+    eventos: str = field(default_factory=lambda: _txt("EVENTOS", "memoria").lower())
+    google_cloud_project: str = field(
+        default_factory=lambda: _txt("GOOGLE_CLOUD_PROJECT", "")
+    )
+    # Cuánto silencio corta una conversación y abre otra. Es para agrupar los
+    # eventos de una misma gestión comercial — nada que ver con la ventana de
+    # 24 h de WhatsApp (`whatsapp_ventana_horas`), que es una regla de Meta.
+    conversacion_ventana_minutos: float = field(
+        default_factory=lambda: _num("CONVERSACION_VENTANA_MINUTOS", 30)
+    )
     canal: str = field(default_factory=lambda: _txt("CANAL", "telegram").lower())
     facturacion: str = field(default_factory=lambda: _txt("FACTURACION", "pdf").lower())
     logistica: str = field(default_factory=lambda: _txt("LOGISTICA", "simulada").lower())

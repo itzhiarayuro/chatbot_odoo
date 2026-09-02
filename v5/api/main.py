@@ -19,6 +19,7 @@ import re
 import time
 from typing import Any
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -28,6 +29,8 @@ from .backends import construir_backend, obtener_backend
 from .canales.notificador import Notificador
 from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica, tick_reservas
 from .config import Config, obtener_config
+from .eventos import obtener_registro_eventos, recortar
+from .eventos.modelos import TipoEvento
 from .flujo import (
     gate_consentimiento,
     gate_identificacion,
@@ -660,6 +663,21 @@ def _avisos_del_turno(contexto: Contexto, resultado: "ResultadoAgente") -> list[
     return contexto.avisos + resultado.adjuntos
 
 
+def _abrir_conversacion_si_hace_falta(cliente: Cliente, config: Config) -> bool:
+    """Asigna un `conversacion_id` nuevo si esta es una gestión distinta.
+
+    Se compara contra `ultimo_contacto`, que en este punto todavía tiene la
+    marca del turno ANTERIOR (se actualiza más abajo). Devuelve True si abrió
+    una conversación nueva.
+    """
+    if cliente.conversacion_id and cliente.ultimo_contacto:
+        silencio_min = (ahora() - cliente.ultimo_contacto).total_seconds() / 60
+        if silencio_min <= config.conversacion_ventana_minutos:
+            return False
+    cliente.conversacion_id = uuid4().hex
+    return True
+
+
 @app.post("/chat", response_model=SalidaChat, tags=["chat"])
 async def chat(
     body: EntradaChat,
@@ -667,6 +685,7 @@ async def chat(
 ):
     _verificar_token(x_api_key)
     t0 = time.monotonic()
+    registro = obtener_registro_eventos()
 
     backend = obtener_backend()
 
@@ -689,6 +708,14 @@ async def chat(
     if telefono:
         cliente.telefono = telefono
 
+    nueva_conversacion = _abrir_conversacion_si_hace_falta(cliente, _config)
+    if nueva_conversacion:
+        registro.emitir_de_cliente(TipoEvento.CONVERSACION_INICIADA, cliente, actor="cliente")
+    registro.emitir_de_cliente(
+        TipoEvento.MENSAJE_RECIBIDO, cliente, actor="cliente",
+        metadata={"texto": recortar(body.texto), "tiene_imagen": bool(body.imagen_b64)},
+    )
+
     # Cada gate puede bloquear el turno (el agente de ventas no corre). Si
     # bloquea, hay que GUARDAR el cliente antes de responder: cada turno es
     # una llamada HTTP nueva, así que si la etapa no queda persistida, el
@@ -702,12 +729,25 @@ async def chat(
         ms = int((time.monotonic() - t0) * 1000)
         return SalidaChat(respuesta=gate.texto, pedir_telefono=False, ms=ms)
 
-    # Habeas Data: sin autorización el agente de ventas no corre.
+    # Habeas Data: sin autorización el agente de ventas no corre. Los gates son
+    # funciones puras deterministas (flujo.py) que no conocen el registro de
+    # eventos; acá se observa el ANTES/DESPUÉS de cada uno para saber qué pasó,
+    # en vez de cambiarles la firma a funciones ya probadas.
+    consentimiento_antes = cliente.consentimiento_aceptado
+    oferta_reenvio_antes = cliente.oferta_reenvio_habeas
     salida = _bloqueado(gate_consentimiento(backend, cliente, body.texto or "", _config))
+    if not consentimiento_antes and cliente.consentimiento_aceptado:
+        registro.emitir_de_cliente(TipoEvento.CONSENTIMIENTO_ACEPTADO, cliente, actor="cliente")
+    elif (
+        not oferta_reenvio_antes and cliente.oferta_reenvio_habeas
+        and not cliente.consentimiento_aceptado
+    ):
+        registro.emitir_de_cliente(TipoEvento.CONSENTIMIENTO_RECHAZADO, cliente, actor="cliente")
     if salida:
         return salida
 
     cliente = identificar(backend, cliente)
+    id_cliente_antes = cliente.id_cliente
 
     # Fase 2: pedir identificación (cédula/NIT) — el tipo crédito/contado se
     # resuelve internamente contra la ficha, nunca se pregunta ni se anuncia.
@@ -722,11 +762,22 @@ async def chat(
 
     # Fase 2b: si el número no estaba en la base, crear el perfil.
     salida = _bloqueado(gate_registro(backend, cliente, body.texto or ""))
+    if not id_cliente_antes and cliente.id_cliente:
+        registro.emitir_de_cliente(TipoEvento.CLIENTE_IDENTIFICADO, cliente, actor="sistema")
     if salida:
         return salida
 
     # Fase 3: pregunta de seguridad (KYC), una vez por conversación.
+    kyc_verificado_antes = cliente.kyc_verificado
+    kyc_intentos_antes = cliente.kyc_intentos
     salida = _bloqueado(gate_kyc(backend, cliente, body.texto or ""))
+    if not kyc_verificado_antes and cliente.kyc_verificado and salida is not None:
+        # bloquear=True es el candado real (confirmación mostrada al cliente);
+        # el camino de "se agotaron los intentos" libera el turno con
+        # bloquear=False y no cuenta como un KYC superado de verdad.
+        registro.emitir_de_cliente(TipoEvento.KYC_SUPERADO, cliente, actor="cliente")
+    elif cliente.kyc_intentos > kyc_intentos_antes:
+        registro.emitir_de_cliente(TipoEvento.KYC_FALLIDO, cliente, actor="cliente")
     if salida:
         return salida
 
@@ -738,7 +789,7 @@ async def chat(
     perfil = obtener_perfil(backend, cliente.id_cliente) if cliente.id_cliente else None
 
     sistema = construir_sistema(_config, cliente, carrito, perfil=perfil)
-    contexto = Contexto(config=_config, backend=backend, cliente=cliente)
+    contexto = Contexto(config=_config, backend=backend, cliente=cliente, registro=registro)
     # El texto CRUDO del cliente, no lo que el LLM decida interpretar — es lo
     # que registrar_pedido usa para exigir un "sí" determinista antes de
     # convertir el resumen mostrado en un pedido real (ver herramientas/pedidos.py).
@@ -765,6 +816,13 @@ async def chat(
     resultado.texto = _corregir_pedido_no_registrado(resultado.texto, avisos)
     resultado.texto = _corregir_reenvio_codigo_no_enviado(
         resultado.texto, resultado.herramientas_usadas
+    )
+    registro.emitir_de_cliente(
+        TipoEvento.RESPUESTA_ENVIADA, cliente, actor="ia",
+        metadata={
+            "texto": recortar(resultado.texto),
+            "herramientas_usadas": resultado.herramientas_usadas,
+        },
     )
 
     tocar_perfil(backend, cliente)
@@ -864,6 +922,7 @@ async def pagos_webhook(request: Request):
     """
     cuerpo = await request.json()
     evento = validar_evento(_config, cuerpo)
+    registro = obtener_registro_eventos()
 
     if not evento.valido:
         log.warning("Webhook de Wompi con checksum inválido, se descarta")
@@ -871,6 +930,10 @@ async def pagos_webhook(request: Request):
 
     if not evento.aprobado:
         log.info("Evento Wompi %s no aprobado (estado no final o rechazado)", evento.transaccion_id)
+        registro.emitir(
+            TipoEvento.PAGO_RECHAZADO, actor="sistema",
+            metadata={"referencia": evento.referencia, "transaccion_id": evento.transaccion_id},
+        )
         return {"ok": True, "procesado": False}
 
     backend = obtener_backend()
@@ -894,18 +957,23 @@ async def pagos_webhook(request: Request):
     # alcanza el total. evento_id garantiza que un reintento del webhook no
     # sume el mismo abono dos veces.
     monto_evento = evento.monto_centavos / 100
-    registro = PagoParcial(
+    registro_pago = PagoParcial(
         pedido_id=pedido.pedido_id,
         referencia=evento.referencia,
         monto=monto_evento,
         fuente="wompi",
         evento_id=evento.transaccion_id,
     )
-    backend.guardar_pago_parcial(registro)
+    backend.guardar_pago_parcial(registro_pago)
 
     total_confirmado = sum(p.monto for p in backend.listar_pagos_parciales(pedido.pedido_id))
     pedido.total_pagado_confirmado = total_confirmado
     backend.guardar_pedido(pedido)
+    registro.emitir(
+        TipoEvento.PAGO_PARCIAL, actor="sistema",
+        telefono=pedido.telefono, canal=pedido.canal, pedido_id=pedido.pedido_id,
+        metadata={"monto": monto_evento, "total_confirmado": total_confirmado, "total": pedido.total},
+    )
 
     if pedido.saldo_pendiente > 0.01:
         mensajes = [
@@ -930,6 +998,11 @@ async def pagos_webhook(request: Request):
     # al cliente y se marca para que Cartera lo reintegre o lo deje a favor.
     excedente = redondear(total_confirmado - pedido.total)
     if excedente > 0.01:
+        registro.emitir(
+            TipoEvento.SOBREPAGO_DETECTADO, actor="sistema",
+            telefono=pedido.telefono, canal=pedido.canal, pedido_id=pedido.pedido_id,
+            metadata={"total_confirmado": total_confirmado, "total": pedido.total, "excedente": excedente},
+        )
         avisos = [
             Mensaje(
                 canal=pedido.canal, destino=pedido.destino, tipo="texto",
@@ -961,6 +1034,7 @@ async def pagos_webhook(request: Request):
         _config, backend, pedido,
         referencia=evento.transaccion_id,
         aprobado=True,
+        registro=registro,
     )
     if _notificador:
         await _notificador.enviar_todos(mensajes)

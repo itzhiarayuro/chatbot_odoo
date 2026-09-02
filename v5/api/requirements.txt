@@ -5,6 +5,7 @@ pydantic>=2.7
 google-auth>=2.30
 google-api-python-client>=2.130
 google-cloud-secret-manager>=2.20
+google-cloud-firestore>=2.16
 pytest>=8.2
 pytest-asyncio>=0.23
 rapidfuzz>=3.0
