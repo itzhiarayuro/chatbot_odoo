@@ -268,7 +268,21 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         ctx.cliente.pedido_por_confirmar_hash = hash_actual
         ctx.cliente.pedido_por_confirmar_resumen = resumen
         ctx.backend.guardar_cliente(ctx.cliente)
-        return f"{resumen}\n¿Confirmo el pedido? Dígame sí para registrarlo."
+        # El resumen sale como mensaje REAL, no como texto que el modelo tenga
+        # que repetir: son las cantidades, el total y la pregunta de
+        # confirmación —estado crítico— y un modelo pequeño los deja caer.
+        # Reportado dos veces en vivo: el cliente daba la dirección y el bot
+        # contestaba solo "Sí." (o "Sí, confirmo el pedido."), sin mostrar
+        # nunca el total ni preguntar nada; la venta se moría ahí y el
+        # cliente terminaba preguntando "¿cuánto es?". Mismo criterio que el
+        # comprobante en PDF y el link de pago, que ya salen por su cuenta.
+        pregunta = f"{resumen}\n¿Confirmo el pedido? Dígame sí para registrarlo."
+        return (
+            "Ya se le envió al cliente el resumen con el total y la pregunta "
+            "de confirmación. NO repitas el detalle ni el total: solo espera a "
+            "que responda sí o no.",
+            [Mensaje(canal=ctx.canal, destino=ctx.destino, tipo="texto", texto=pregunta)],
+        )
     ctx.cliente.pedido_por_confirmar_hash = ""
     ctx.cliente.pedido_por_confirmar_resumen = ""
     ctx.backend.guardar_cliente(ctx.cliente)

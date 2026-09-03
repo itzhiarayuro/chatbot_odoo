@@ -19,17 +19,49 @@ def _ctx(config, cliente=None):
     return Contexto(config=config, backend=BackendMemoria(), cliente=cliente)
 
 
+def _texto_al_cliente(resultado) -> str:
+    """Lo que de verdad le llega al cliente.
+
+    El resumen con el total y la pregunta de confirmación NO se devuelve como
+    texto para que el modelo lo repita: sale como mensaje saliente propio,
+    porque un modelo pequeño lo dejaba caer y contestaba solo "Sí." (ver el
+    porqué en herramientas/pedidos.py)."""
+    if isinstance(resultado, tuple):
+        _, mensajes = resultado
+        return "\n".join(m.texto for m in mensajes)
+    return resultado
+
+
 def test_primera_llamada_solo_muestra_resumen_no_registra(config):
     ctx = _ctx(config)
     entrada = EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=2)])
 
     resultado = _registrar_pedido(entrada, ctx)
 
-    assert isinstance(resultado, str)  # no la tupla (texto, mensajes) del registro real
-    assert "2" in resultado  # la cantidad pedida sí aparece en el resumen
-    assert "confirmo" in resultado.lower()
+    al_cliente = _texto_al_cliente(resultado)
+    assert "2" in al_cliente  # la cantidad pedida sí aparece en el resumen
+    assert "confirmo" in al_cliente.lower()
     assert ctx.backend.listar_pedidos() == []
     assert ctx.cliente.pedido_por_confirmar_hash != ""
+
+
+def test_resumen_sale_como_mensaje_propio_no_depende_del_modelo(config):
+    """Reportado dos veces en vivo: el cliente daba la dirección y el bot
+    contestaba solo "Sí.", sin mostrar nunca el total. El resumen tiene que
+    salir por su cuenta, y el texto que recibe el modelo debe decirle que NO
+    lo repita."""
+    ctx = _ctx(config)
+    entrada = EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=2)])
+
+    texto_para_el_modelo, mensajes = _registrar_pedido(entrada, ctx)
+
+    assert len(mensajes) == 1
+    assert mensajes[0].tipo == "texto"
+    assert mensajes[0].destino == ctx.destino
+    assert "confirmo" in mensajes[0].texto.lower()
+    # El total va en el mensaje al cliente, no en la instrucción al modelo.
+    assert "total" in mensajes[0].texto.lower()
+    assert "no repitas" in texto_para_el_modelo.lower()
 
 
 def test_segunda_llamada_con_si_y_mismo_resumen_registra(config):
@@ -38,9 +70,10 @@ def test_segunda_llamada_con_si_y_mismo_resumen_registra(config):
 
     _registrar_pedido(entrada, ctx)  # muestra el resumen
     ctx.ultima_entrada_afirmativa = True
-    resultado = _registrar_pedido(entrada, ctx)
+    _, mensajes = _registrar_pedido(entrada, ctx)
 
-    assert isinstance(resultado, tuple)  # ahora sí se registró
+    # El comprobante en PDF solo sale de un registro real.
+    assert any(m.tipo == "documento" for m in mensajes)
     assert len(ctx.backend.listar_pedidos()) == 1
     assert ctx.cliente.pedido_por_confirmar_hash == ""  # snapshot limpiado
 
@@ -55,8 +88,7 @@ def test_pregunta_no_confirma_no_registra(config):
     ctx.ultima_entrada_afirmativa = False  # "¿cuánto es?"
     resultado = _registrar_pedido(entrada, ctx)
 
-    assert isinstance(resultado, str)
-    assert "confirmo" in resultado.lower()
+    assert "confirmo" in _texto_al_cliente(resultado).lower()
     assert ctx.backend.listar_pedidos() == []
 
 
@@ -72,12 +104,11 @@ def test_cambiar_cantidad_entre_turnos_invalida_snapshot_y_repide_confirmacion(c
     # confirmación en vez de registrar 5 unidades con un "sí" que era para 2.
     resultado = _registrar_pedido(entrada_2, ctx)
 
-    assert isinstance(resultado, str)
-    assert "confirmo" in resultado.lower()
+    assert "confirmo" in _texto_al_cliente(resultado).lower()
     assert ctx.backend.listar_pedidos() == []
 
     # Ahora sí confirma el nuevo resumen (5 unidades).
-    resultado_final = _registrar_pedido(entrada_2, ctx)
-    assert isinstance(resultado_final, tuple)
+    _, mensajes = _registrar_pedido(entrada_2, ctx)
+    assert any(m.tipo == "documento" for m in mensajes)
     pedido = ctx.backend.listar_pedidos()[0]
     assert pedido.lineas[0].qty == 5
