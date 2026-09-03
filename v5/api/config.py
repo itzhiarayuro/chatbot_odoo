@@ -237,6 +237,21 @@ class Config:
     # el link, paga y vuelve al chat se van varios minutos. Con 5 el código
     # vencía antes de que alcanzara a escribirlo — pasó en producción con un
     # pedido ya pagado de $6.5M.
+    # Habeas Data (Ley 1581/2012, Colombia): modo del consentimiento inicial.
+    # "explicito" (default) — el flujo original: bloquea hasta que el cliente
+    # responda Acepto/No acepto a una pregunta directa.
+    # "implicito" — se muestra un AVISO (no una pregunta) una sola vez; el
+    # siguiente mensaje del cliente, sea cual sea, cuenta como haber
+    # continuado la conversación y por tanto como autorización, salvo que
+    # rechace explícitamente. Ver ADR-0001 y flujo.gate_consentimiento.
+    #
+    # Cualquier valor que no sea "implicito" cae al comportamiento explícito
+    # — es la opción MÁS protectora, así que un typo en la env var no puede
+    # aflojar el consentimiento por accidente (falla cerrado, mismo criterio
+    # que _verificar_token).
+    habeas_data_modo: str = field(
+        default_factory=lambda: _txt("HABEAS_DATA_MODO", "explicito").lower()
+    )
     otp_ttl_minutos: float = field(default_factory=lambda: _num("OTP_TTL_MINUTOS", 15))
     otp_max_intentos: int = field(default_factory=lambda: int(_num("OTP_MAX_INTENTOS", 3)))
     # Tope de códigos NUEVOS por pedido (el inicial + cada reenvío). Sin esto,

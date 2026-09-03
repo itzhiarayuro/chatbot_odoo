@@ -42,6 +42,16 @@ MENSAJE_HABEAS = (
     f"{TOKEN_BOTONES_CONSENTIMIENTO}"
 )
 
+# Modo "implicito" (ver Config.habeas_data_modo): aviso, no pregunta — no
+# lleva botones de Sí/No porque no espera una respuesta puntual, espera que
+# el cliente simplemente siga escribiendo (o rechace explícitamente).
+MENSAJE_HABEAS_IMPLICITO = (
+    "Antes de continuar: al seguir esta conversación usted autoriza el "
+    "tratamiento de sus datos personales, conforme a nuestra política de "
+    "protección de datos: " + POLITICA_DATOS_URL + "\n\n"
+    "Si no está de acuerdo, escriba *No acepto* y no seguimos."
+)
+
 MENSAJE_RECHAZO = (
     "Entendido, sin esa autorización no puedo tomar su pedido por acá.\n\n"
     "Si en realidad sí quiere continuar, ¿le reenvío la autorización de "
@@ -340,7 +350,13 @@ def gate_consentimiento(
     remitirlo a un número de contacto. `oferta_reenvio_habeas` distingue esa
     pregunta de sí/no ("¿se la reenvío?") de la pregunta real de Habeas Data
     ("¿autoriza el tratamiento?") — sin la bandera, un "sí" a la primera se
-    confundiría con aceptar los términos sin haberlos vuelto a mostrar."""
+    confundiría con aceptar los términos sin haberlos vuelto a mostrar.
+
+    Esta es la rama EXPLÍCITA (Config.habeas_data_modo == "explicito", el
+    default). El modo implícito vive aparte, en
+    `_gate_consentimiento_implicito` — separado a propósito, para que activar
+    el modo implícito no pueda tocar por accidente un flujo que ya se probó y
+    endureció varias veces en producción. Ver ADR-0001."""
     existente = consentimiento_de(backend, cliente)
     if existente and existente.aceptado:
         cliente.consentimiento_aceptado = True
@@ -348,6 +364,9 @@ def gate_consentimiento(
         if cliente.etapa == EtapaFlujo.CONSENTIMIENTO:
             cliente.etapa = EtapaFlujo.IDENTIFICACION
         return ResultadoGate(bloquear=False, cliente=cliente)
+
+    if config and config.habeas_data_modo == "implicito":
+        return _gate_consentimiento_implicito(backend, cliente, texto_usuario, existente, config)
 
     decision = interpretar_consentimiento(texto_usuario)
 
@@ -379,6 +398,57 @@ def gate_consentimiento(
         cliente.oferta_reenvio_habeas = True
         return ResultadoGate(bloquear=True, texto=MENSAJE_RECHAZO, cliente=cliente)
     return ResultadoGate(bloquear=True, texto=MENSAJE_HABEAS, cliente=cliente)
+
+
+def _gate_consentimiento_implicito(
+    backend: Backend, cliente: Cliente, texto_usuario: str,
+    existente: Consentimiento | None, config: Config | None,
+) -> ResultadoGate:
+    """Habeas Data en modo TÁCITO (Config.habeas_data_modo == "implicito").
+
+    No es una pregunta de sí/no: es un aviso, mostrado UNA vez, seguido de
+    "si continúa, autoriza". El siguiente mensaje del cliente —cualquiera,
+    salvo un rechazo explícito— se interpreta como haber continuado la
+    conversación, y por tanto como autorización.
+
+    OJO — riesgo legal, no técnico: la Ley 1581 de 2012 (Colombia) exige
+    autorización PREVIA, EXPRESA e INFORMADA para tratar datos personales.
+    El consentimiento tácito ("si sigues, aceptas") ha sido objetado por la
+    SIC en varios casos — no es zona gris cómoda. Si el destino final es
+    WhatsApp Business (Meta Cloud API), esa plataforma exige opt-in propio,
+    aparte de Ley 1581. Esta función implementa exactamente el diseño que
+    pidió el negocio; la validez legal de ese diseño es una decisión del
+    negocio, no algo que este código pueda garantizar. Ver ADR-0001.
+
+    Llamada solo desde `gate_consentimiento` cuando el modo está activo — el
+    flujo explícito (default, ya endurecido varias veces en producción) no
+    pasa por acá ni se modifica por esto.
+    """
+    # Rechazo EXPLÍCITO siempre se respeta, incluso en modo implícito — "si
+    # continúas, aceptas" no puede leerse al revés como "aunque digas que no,
+    # igual sigues".
+    if interpretar_consentimiento(texto_usuario) is False:
+        registrar_consentimiento(backend, cliente, False)
+        texto = _mensaje_rechazo_final(_telefono_contacto(config))
+        return ResultadoGate(bloquear=True, texto=texto, cliente=cliente)
+
+    if existente is None:
+        # Primer contacto: se muestra el aviso SIEMPRE, sin importar qué haya
+        # escrito el cliente — tiene que verlo antes de que cualquier otra
+        # cosa cuente como "continuar". Se deja constancia de que se mostró
+        # (aceptado=False todavía; se sube a True en el turno siguiente).
+        registrar_consentimiento(backend, cliente, False)
+        return ResultadoGate(bloquear=True, texto=MENSAJE_HABEAS_IMPLICITO, cliente=cliente)
+
+    # El aviso ya se mostró (existe un registro, aceptado o no) y el cliente
+    # volvió a escribir sin rechazar explícitamente: eso ES la autorización.
+    if not existente.aceptado:
+        registrar_consentimiento(backend, cliente, True)
+    else:
+        cliente.consentimiento_aceptado = True
+    if cliente.etapa == EtapaFlujo.CONSENTIMIENTO:
+        cliente.etapa = EtapaFlujo.IDENTIFICACION
+    return ResultadoGate(bloquear=False, cliente=cliente)
 
 
 def _normalizar_nit(texto: str) -> str:
