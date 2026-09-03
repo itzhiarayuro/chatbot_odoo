@@ -83,9 +83,45 @@ gcloud run deploy chatbot-odoo \
   --allow-unauthenticated \
   --memory 512Mi \
   --timeout 3600 \
+  --max-instances 1 \
   --service-account CUENTA-SERVICIO@MI_PROYECTO_ID.iam.gserviceaccount.com \
   --env-vars-file env-vars.yaml
 
+```
+
+### `--max-instances 1` NO ES OPCIONAL con BACKEND=sheets
+
+Google Sheets no tiene transacciones ni escritura por fila: **cada escritor de
+`backends/sheets.py` lee la pestaña entera, cambia una fila y la reescribe
+entera**. La exclusión mutua es un `threading.RLock` que vive *dentro del
+proceso*. Cloud Run, sin este flag, arranca hasta 100 instancias — cada una con
+su propio candado, que para las otras no existe.
+
+Reproducido con dos backends sobre una misma hoja (equivale a dos contenedores):
+
+```
+  cliente-A -> PED-000001
+  cliente-B -> PED-000001        <- el mismo consecutivo
+  pedidos que quedaron en la hoja: 1
+      PED-000001  cliente-B
+  >>> UN PEDIDO SE PERDIO <<<
+```
+
+El pedido de A desaparece de la hoja **con su link de pago ya enviado**. Cuando
+A pague, el webhook de Wompi buscará `PED-000001` y encontrará el pedido de B:
+se marca como pagado el pedido equivocado. Lo mismo aplica a clientes, carritos
+y envíos — cualquier par de escrituras simultáneas desde instancias distintas
+pierde una.
+
+Con una sola instancia esto no puede pasar: el candado del proceso serializa
+todo. No es una limitación grave para este volumen — la I/O de Sheets ya estaba
+serializada de todos modos (`httplib2` no es thread-safe).
+
+Si algún día hace falta escalar a más de una instancia, hay que salir de
+Sheets como almacén de escritura (Firestore, Postgres) — no alcanza con
+retocar los candados.
+
+```bash
 # Programar /logistica/tick — OJO: el endpoint real es POST, no GET
 gcloud scheduler jobs create http tick-logistica \
   --schedule "* * * * *" \

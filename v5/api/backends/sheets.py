@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import functools
 import threading
 import time
 import unicodedata
@@ -511,6 +512,34 @@ def _booleano(valor) -> bool:
     return str(valor or "").strip().lower() in ("1", "true", "si", "sí", "yes", "on", "verdadero")
 
 
+def _atomico(metodo):
+    """Serializa un ciclo COMPLETO de leer-modificar-escribir sobre la hoja.
+
+    Cada escritor de este backend lee la pestaña entera, cambia una fila y la
+    reescribe entera. El candado solo cubría `_leer` y `_escribir_todo` por
+    SEPARADO, así que entre la lectura y la escritura quedaba una ventana: dos
+    turnos simultáneos leían la misma versión, cada uno modificaba su copia, y
+    el segundo en escribir borraba el trabajo del primero.
+
+    Reproducido con dos clientes a la vez: uno perdía el turno completo —
+    nombre, `kyc_verificado` y `etapa` volvían al estado anterior. Al cliente
+    eso le llega como el bot repitiéndole la pregunta de seguridad que ya
+    había contestado.
+
+    `_candado` es un RLock justamente para esto: las llamadas anidadas a
+    `_leer`/`_escribir_todo` vuelven a tomarlo sin bloquearse.
+
+    OJO — esto protege dentro de UN proceso. Cloud Run sin `--max-instances 1`
+    levanta varias instancias, cada una con su propio candado, y ahí la
+    carrera vuelve: ver DESPLIEGUE.md.
+    """
+    @functools.wraps(metodo)
+    def envoltura(self, *args, **kwargs):
+        with self._candado:
+            return metodo(self, *args, **kwargs)
+    return envoltura
+
+
 class BackendSheets(Backend):
     nombre = "sheets"
 
@@ -719,6 +748,7 @@ class BackendSheets(Backend):
         "Perfil_Cliente", "Pagos_Parciales",
     )
 
+    @_atomico
     def reiniciar_conversaciones(self) -> dict[str, int]:
         """Devuelve, por pestaña, cuántas filas se borraron (-1 si la pestaña
         no existe o falló — no detiene el resto, para que una pestaña que el
@@ -758,6 +788,7 @@ class BackendSheets(Backend):
                 salida.append(producto)
         return salida
 
+    @_atomico
     def reemplazar_productos(self, productos: list[Producto]) -> int:
         # El inventario se escribe SIEMPRE en el documento/pestaña de inventario
         # (que puede ser distinto del operativo). Odoo alimenta este catálogo por
@@ -791,6 +822,7 @@ class BackendSheets(Backend):
     def listar_clientes(self) -> list[Cliente]:
         return [cliente_desde_fila(r) for r in self._leer("Clientes")]
 
+    @_atomico
     def guardar_cliente(self, cliente: Cliente) -> None:
         registros = self._leer("Clientes", usar_cache=False)
         nuevo = fila_desde_cliente(cliente)
@@ -840,6 +872,7 @@ class BackendSheets(Backend):
                 ultima = fecha
         return Carrito(telefono=telefono, lineas=lineas, actualizado_en=ultima)
 
+    @_atomico
     def escribir_carrito(self, carrito: Carrito) -> None:
         registros = self._leer("Carritos", usar_cache=False)
         marca = _fecha_a_texto(carrito.actualizado_en or ahora())
@@ -883,6 +916,7 @@ class BackendSheets(Backend):
             salida.append(pedido)
         return sorted(salida, key=lambda p: p.creado_en)
 
+    @_atomico
     def guardar_pedido(self, pedido: Pedido) -> None:
         registros = self._leer("Pedidos", usar_cache=False)
         nuevo = fila_desde_pedido(pedido)
@@ -926,6 +960,7 @@ class BackendSheets(Backend):
             )
         return sorted(salida, key=lambda e: e.creado_en)
 
+    @_atomico
     def guardar_envio(self, envio: Envio) -> None:
         registros = self._leer("Envios", usar_cache=False)
         nuevo = {
@@ -960,6 +995,7 @@ class BackendSheets(Backend):
             return []
         return [f for r in filas if (f := ficha_desde_fila(r)) is not None]
 
+    @_atomico
     def guardar_ficha(self, ficha: FichaCliente) -> None:
         if not ficha.id_cliente:
             ficha.id_cliente = self.siguiente_id_cliente()
@@ -998,6 +1034,7 @@ class BackendSheets(Backend):
             )
         return salida
 
+    @_atomico
     def guardar_consentimiento(self, registro: Consentimiento) -> None:
         registros = self._leer("Consentimientos", usar_cache=False)
         nuevo = {
@@ -1046,6 +1083,7 @@ class BackendSheets(Backend):
             )
         return salida
 
+    @_atomico
     def guardar_perfil(self, perfil: PerfilCliente) -> None:
         registros = self._leer("Perfil_Cliente", usar_cache=False)
         nuevo = {
@@ -1105,6 +1143,7 @@ class BackendSheets(Backend):
             )
         return salida
 
+    @_atomico
     def guardar_pago_parcial(self, registro: PagoParcial) -> None:
         registros = self._leer("Pagos_Parciales", usar_cache=False)
         # Idempotencia: un evento_id repetido (reintento de webhook) no se suma dos veces.

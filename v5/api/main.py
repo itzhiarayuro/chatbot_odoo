@@ -136,6 +136,19 @@ async def _ciclo_de_vida(_app: FastAPI):
             "que se defina. Configúralo como variable de entorno."
         )
 
+    if _config.backend == "sheets":
+        # Recordatorio operativo: la exclusión mutua de backends/sheets.py es un
+        # candado DEL PROCESO, y cada escritor reescribe la pestaña entera. Con
+        # dos instancias de Cloud Run, dos escrituras simultáneas se pisan y una
+        # se pierde — reproducido: dos pedidos distintos con el mismo
+        # consecutivo, y el primero desaparece de la hoja con su link de pago ya
+        # enviado. Ver la sección "--max-instances 1" de DESPLIEGUE.md.
+        log.warning(
+            "BACKEND=sheets: este servicio DEBE desplegarse con --max-instances 1. "
+            "Con más de una instancia, dos escrituras simultáneas se pisan y se "
+            "pierden pedidos (ver DESPLIEGUE.md)."
+        )
+
     if _config.config_admin_token and not _config.analitica_token:
         log.warning(
             "ANALITICA_TOKEN no está configurado: /analitica/* está aceptando "
