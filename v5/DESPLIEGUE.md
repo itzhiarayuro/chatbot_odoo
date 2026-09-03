@@ -142,6 +142,29 @@ todo. La I/O de Sheets ya estaba serializada de todos modos dentro de una
 instancia (`httplib2` no es thread-safe), así que el candado en sí no es un
 cambio nuevo de comportamiento — solo cierra la ventana entre instancias.
 
+### Aparte, dentro de UNA sola instancia: `/chat` bloquea el event loop en cada turno
+
+Distinto del punto de arriba (ese era entre instancias; esto es dentro de una
+sola). `guardar_cliente` y `tocar_perfil` (llamados en cada turno de `/chat`,
+ver `main.py`) hacen la escritura a Sheets de forma **directa y bloqueante**,
+no con `asyncio.to_thread(...)` como sí hace `refrescar_cache`. Mientras esa
+llamada corre —reescribe la pestaña `Clientes` o `Perfil_Cliente` completa—,
+el proceso no puede atender a NINGÚN otro cliente, así que si dos personas le
+escriben al bot en la misma ventana de milisegundos, la segunda espera a que
+termine la primera antes de recibir respuesta.
+
+**Tampoco es un riesgo en la demo actual**: con uno o pocos clientes de prueba
+escribiendo de a uno, nunca se nota — cada turno tarda milisegundos y no hay
+nadie más esperando en la cola. Se vuelve perceptible en el mismo momento que
+el punto de arriba: tráfico real y concurrente (varios clientes a la vez,
+típicamente ya con Odoo conectado). Ahí, antes de escalar:
+
+- Envolver esas dos llamadas en `asyncio.to_thread(...)` (mismo patrón que
+  `refrescar_cache`) para que el bloqueo no tumbe la latencia de todo el
+  proceso mientras se atiende a un cliente.
+- Es un cambio acotado en código, no de infraestructura — se puede hacer
+  independiente de la decisión de `--max-instances`.
+
 ```bash
 # Programar /logistica/tick — OJO: el endpoint real es POST, no GET
 gcloud scheduler jobs create http tick-logistica \
