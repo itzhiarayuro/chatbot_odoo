@@ -89,15 +89,16 @@ gcloud run deploy chatbot-odoo \
 
 ```
 
-### `--max-instances 1` NO ES OPCIONAL con BACKEND=sheets
+### `--max-instances 1` — por qué está ahí, y cuándo deja de bastar
 
 Google Sheets no tiene transacciones ni escritura por fila: **cada escritor de
 `backends/sheets.py` lee la pestaña entera, cambia una fila y la reescribe
 entera**. La exclusión mutua es un `threading.RLock` que vive *dentro del
-proceso*. Cloud Run, sin este flag, arranca hasta 100 instancias — cada una con
-su propio candado, que para las otras no existe.
+proceso*. Cloud Run, sin este flag, puede arrancar hasta 100 instancias bajo
+tráfico alto — cada una con su propio candado, que para las otras no existe.
 
-Reproducido con dos backends sobre una misma hoja (equivale a dos contenedores):
+Reproducido en pruebas con dos backends sobre una misma hoja (equivale a dos
+contenedores escribiendo a la vez):
 
 ```
   cliente-A -> PED-000001
@@ -113,13 +114,33 @@ se marca como pagado el pedido equivocado. Lo mismo aplica a clientes, carritos
 y envíos — cualquier par de escrituras simultáneas desde instancias distintas
 pierde una.
 
-Con una sola instancia esto no puede pasar: el candado del proceso serializa
-todo. No es una limitación grave para este volumen — la I/O de Sheets ya estaba
-serializada de todos modos (`httplib2` no es thread-safe).
+**Para la demo actual esto no es un riesgo real**: hace falta que dos
+escrituras lleguen en los mismos milisegundos desde instancias *distintas*, y
+con el tráfico de una demo (uno o pocos clientes de prueba) Cloud Run ni
+siquiera levanta una segunda instancia. `--max-instances 1` queda puesto de
+todos modos porque no cuesta nada y cierra la puerta por completo mientras se
+está en esta fase.
 
-Si algún día hace falta escalar a más de una instancia, hay que salir de
-Sheets como almacén de escritura (Firestore, Postgres) — no alcanza con
-retocar los candados.
+**Esto se vuelve crítico en el momento de pasar a producción real con tráfico
+concurrente de verdad** — típicamente cuando se conecte contra Odoo (lecturas/
+escrituras propias) y/o cuando haya varios clientes escribiéndole al bot al
+mismo tiempo, no solo pruebas espaciadas. Ahí es cuando Cloud Run empieza a
+levantar instancias adicionales bajo carga y la ventana de la carrera deja de
+ser teórica. Checklist para ese momento:
+
+- Si el volumen sigue siendo manejable por una sola instancia: mantener
+  `--max-instances 1` explícitamente en el deploy (no asumir que "no hace
+  falta tocarlo" — hay que decidirlo a propósito cada vez que se revise el
+  comando de despliegue).
+- Si el tráfico exige escalar a más de una instancia: **no alcanza con subir
+  el número** — hay que salir de Sheets como almacén de escritura (Firestore,
+  Postgres) antes. Subir `--max-instances` sin ese cambio reabre exactamente
+  la pérdida de pedidos de arriba.
+
+Con una sola instancia esto no puede pasar: el candado del proceso serializa
+todo. La I/O de Sheets ya estaba serializada de todos modos dentro de una
+instancia (`httplib2` no es thread-safe), así que el candado en sí no es un
+cambio nuevo de comportamiento — solo cierra la ventana entre instancias.
 
 ```bash
 # Programar /logistica/tick — OJO: el endpoint real es POST, no GET
