@@ -262,6 +262,13 @@ def consentimiento_de(backend: Backend, cliente: Cliente) -> Consentimiento | No
 
 
 def aplicar_ficha(cliente: Cliente, ficha: FichaCliente) -> Cliente:
+    # Portazo único: si el KYC ya se agotó en esta conversación, no se adopta
+    # NINGUNA ficha más — ni por `identificar`, ni por `gate_nit`, ni por las
+    # herramientas que el modelo puede llamar (consultar_cliente /
+    # registrar_cliente). Sin esto, desadoptar la ficha en gate_kyc sería
+    # inútil: bastaba con volver a dar el mismo número para recuperarla.
+    if cliente.kyc_fallido:
+        return cliente
     cliente.id_cliente = ficha.id_cliente
     cliente.nombre = ficha.nombre or cliente.nombre
     cliente.telefono = ficha.celular or cliente.telefono
@@ -601,6 +608,30 @@ MENSAJE_KYC_FALLIDO = (
 MENSAJE_KYC_OK = "Gracias. Su identidad fue validada correctamente. ¿En qué le puedo ayudar?"
 
 
+def _desadoptar_ficha(cliente: Cliente) -> Cliente:
+    """Borra del cliente TODO lo que vino de una ficha ajena y lo deja como un
+    desconocido de contado. Inversa práctica de `aplicar_ficha`."""
+    from .modelos import EstadoCliente, TipoCliente
+
+    cliente.kyc_fallido = True
+    cliente.kyc_verificado = False
+    cliente.kyc_campo_pendiente = ""
+    cliente.kyc_intentos = 0
+    cliente.id_cliente = ""
+    cliente.nombre = ""
+    cliente.nit = ""
+    cliente.correo = ""
+    cliente.direccion = ""
+    cliente.ciudad = ""
+    cliente.placa = ""
+    cliente.ref_ultimo_pedido = ""
+    cliente.cupo_credito = 0.0
+    cliente.saldo_deuda = 0.0
+    cliente.tipo = TipoCliente.CONTADO
+    cliente.estado_cliente = EstadoCliente.ACTIVO
+    return cliente
+
+
 def _campos_kyc_disponibles(cliente: Cliente) -> dict[str, str]:
     crudos = {
         "ciudad": cliente.ciudad,
@@ -650,7 +681,12 @@ def gate_kyc(backend: Backend, cliente: Cliente, texto_usuario: str) -> Resultad
     campo = cliente.kyc_campo_pendiente
     esperado = _normalizar(disponibles.get(campo, ""))
     dado = _normalizar(texto_usuario)
-    if dado and (dado == esperado or (esperado and esperado in dado)):
+    # Coincidencia EXACTA (ya normalizada: minúsculas, sin tildes, sin
+    # puntuación). Antes bastaba con que el valor esperado estuviera CONTENIDO
+    # en la respuesta, así que un solo mensaje con todas las opciones
+    # —"bogota medellin cali barranquilla bucaramanga"— superaba la pregunta
+    # de seguridad sin saber la respuesta. Verificado.
+    if dado and dado == esperado:
         cliente.kyc_verificado = True
         cliente.kyc_campo_pendiente = ""
         cliente.kyc_intentos = 0
@@ -669,19 +705,20 @@ def gate_kyc(backend: Backend, cliente: Cliente, texto_usuario: str) -> Resultad
 
     cliente.kyc_intentos += 1
     if cliente.kyc_intentos >= _MAX_INTENTOS_KYC:
-        # Escape del bucle (mismo patrón que gate_nit): sin esto, un cliente
-        # real con la ficha desactualizada (cambió de ciudad, no recuerda la
-        # placa) se quedaba repitiendo "lo paso con un asesor" para siempre,
-        # sin que ningún humano se enterara — bloquear=True nunca cambiaba de
-        # estado, así que en el siguiente turno gate_kyc volvía a preguntar
-        # de cero. kyc_verificado no es un control de acceso a dinero en
-        # ningún otro punto del código (solo decide si este gate vuelve a
-        # preguntar) — se marca en True para dejar de bloquear la
-        # conversación, igual que gate_nit degrada a TipoCliente.CONTADO en
-        # vez de trabar al cliente para siempre.
-        cliente.kyc_verificado = True
-        cliente.kyc_campo_pendiente = ""
-        cliente.kyc_intentos = 0
+        # Escape del bucle SIN regalar la identidad. Antes esto hacía
+        # `kyc_verificado = True`: el único control de identidad del sistema se
+        # auto-desactivaba al fallarlo. Como `gate_nit` adopta la ficha de
+        # cualquiera que teclee un número de identificación —y un NIT en
+        # Colombia es dato público— bastaba con fallar tres veces la pregunta
+        # para quedar operando con el nombre, correo, dirección, placa, cupo de
+        # crédito e historial de pedidos de otra persona.
+        #
+        # Ahora se desadopta la ficha: el cliente sigue conversando (no hay
+        # bucle — gate_kyc sale temprano sin `id_cliente`, y `identificar` no
+        # reaplica en etapa ASESORIA), pero como un desconocido de contado, y
+        # `kyc_fallido` impide readoptar cualquier ficha en esta conversación.
+        # Un humano queda avisado para verificarlo por otro medio.
+        _desadoptar_ficha(cliente)
         return ResultadoGate(bloquear=False, texto=MENSAJE_KYC_FALLIDO, cliente=cliente)
     return ResultadoGate(
         bloquear=True,

@@ -131,3 +131,81 @@ def test_kyc_descarta_valores_de_relleno_como_placa_cero(backend):
     r2 = gate_kyc(backend, cliente, "necesito una pieza para mi carro modelo 2010")
     assert r2.bloquear
     assert not cliente.kyc_verificado
+
+
+# ---------------------------------------------------------------------------
+# Endurecimiento de seguridad
+# ---------------------------------------------------------------------------
+
+
+def test_kyc_agotado_no_regala_la_identidad_de_otro_cliente(backend):
+    """Bug de seguridad real: al agotar los 3 intentos el gate hacía
+    `kyc_verificado = True` — el único control de identidad del sistema se
+    auto-desactivaba justo al fallarlo.
+
+    Como `gate_nit` adopta la ficha de cualquiera que teclee un número de
+    identificación, y un NIT en Colombia es dato público, bastaba con fallar
+    tres veces la pregunta de seguridad para quedar operando con el nombre,
+    correo, dirección, placa, cupo de crédito e historial de otra persona.
+
+    Ahora la ficha se DESADOPTA: la conversación sigue (sin loop), pero como
+    un desconocido de contado."""
+    cliente = _cliente_carlos_en_asesoria(backend)
+    assert cliente.id_cliente and cliente.correo  # la ficha ajena está cargada
+
+    gate_kyc(backend, cliente, "")
+    for _ in range(3):
+        gate_kyc(backend, cliente, "respuesta mala")
+
+    assert not cliente.kyc_verificado, "fallar el KYC no puede marcarlo como superado"
+    assert cliente.kyc_fallido
+    for campo in ("id_cliente", "nit", "correo", "direccion", "ciudad",
+                  "placa", "ref_ultimo_pedido", "nombre"):
+        assert not getattr(cliente, campo), f"quedó dato de la ficha ajena en {campo}"
+    assert cliente.cupo_credito == 0.0
+    assert cliente.tipo == TipoCliente.CONTADO
+
+
+def test_tras_kyc_fallido_no_se_puede_readoptar_la_ficha(backend):
+    """Desadoptar sería inútil si bastara con volver a dar el mismo número, o
+    con que el modelo llamara `consultar_cliente`. `aplicar_ficha` es el único
+    camino de adopción y queda cerrado para esta conversación."""
+    from ..flujo import aplicar_ficha
+
+    cliente = _cliente_carlos_en_asesoria(backend)
+    ficha = backend.obtener_ficha_por_celular("3105551001")
+    assert ficha is not None
+
+    gate_kyc(backend, cliente, "")
+    for _ in range(3):
+        gate_kyc(backend, cliente, "respuesta mala")
+
+    aplicar_ficha(cliente, ficha)
+    assert not cliente.id_cliente, "la ficha se readoptó tras un KYC fallido"
+    assert cliente.cupo_credito == 0.0
+
+
+def test_kyc_no_se_pasa_enumerando_todas_las_respuestas(backend):
+    """La comparación era `esperado in dado` (substring), así que un solo
+    mensaje con todas las ciudades posibles superaba la pregunta sin saber la
+    respuesta. Ahora exige coincidencia exacta."""
+    cliente = _cliente_carlos_en_asesoria(backend)
+    cliente.kyc_campo_pendiente = "ciudad"
+    ciudad_real = cliente.ciudad
+
+    r = gate_kyc(
+        backend, cliente,
+        f"bogota medellin cali barranquilla cartagena bucaramanga {ciudad_real} pereira",
+    )
+    assert not cliente.kyc_verificado, "una lista de opciones no puede pasar el KYC"
+    assert r.bloquear
+
+
+def test_kyc_sigue_aceptando_la_respuesta_exacta_con_ruido_de_formato(backend):
+    """No se puede volver tan estricto que rechace al cliente legítimo: la
+    normalización (minúsculas, tildes, puntuación) tiene que seguir aplicando."""
+    cliente = _cliente_carlos_en_asesoria(backend)
+    cliente.kyc_campo_pendiente = "ciudad"
+    r = gate_kyc(backend, cliente, f"  {cliente.ciudad.upper()}.  ")
+    assert cliente.kyc_verificado
+    assert r.texto == MENSAJE_KYC_OK

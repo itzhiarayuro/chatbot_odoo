@@ -70,8 +70,17 @@ CABECERAS: dict[str, list[str]] = {
         "etapa", "esperando_nit", "nit_intentos",
         "registro_paso", "confirmar_nuevo", "esperando_tipo_documento",
         "tipo_documento_declarado",
-        "kyc_verificado", "kyc_campo_pendiente", "kyc_intentos", "perfil_cargado",
+        "kyc_verificado", "kyc_campo_pendiente", "kyc_intentos", "kyc_fallido",
+        "perfil_cargado",
         "conversacion_id",
+        # Candado de confirmación de pedido (ver herramientas/pedidos.py). Sin
+        # estas dos columnas el hash se escribía solo en el objeto en RAM y se
+        # perdía al guardar: `confirmado` quedaba SIEMPRE en False y el bot
+        # volvía a mostrar el resumen en cada turno en vez de registrar el
+        # pedido con el primer "sí" del cliente. Bug real en producción — el
+        # cliente tuvo que decir "sí" tres veces. No se nota con el backend en
+        # memoria (guarda el objeto entero), solo con Sheets.
+        "pedido_por_confirmar_hash", "pedido_por_confirmar_resumen",
     ],
     "Carritos": [
         "telefono", "default_code", "name", "qty", "precio_unitario", "actualizado_en",
@@ -335,8 +344,11 @@ def cliente_desde_fila(fila: dict) -> Cliente:
         kyc_verificado=_booleano(fila.get("kyc_verificado")),
         kyc_campo_pendiente=str(fila.get("kyc_campo_pendiente", "")).strip(),
         kyc_intentos=int(_num(fila.get("kyc_intentos"))),
+        kyc_fallido=_booleano(fila.get("kyc_fallido")),
         perfil_cargado=_booleano(fila.get("perfil_cargado")),
         conversacion_id=str(fila.get("conversacion_id", "")).strip(),
+        pedido_por_confirmar_hash=str(fila.get("pedido_por_confirmar_hash", "")).strip(),
+        pedido_por_confirmar_resumen=str(fila.get("pedido_por_confirmar_resumen", "")),
     )
 
 
@@ -375,8 +387,11 @@ def fila_desde_cliente(cliente: Cliente) -> dict:
         "kyc_verificado": "true" if cliente.kyc_verificado else "false",
         "kyc_campo_pendiente": cliente.kyc_campo_pendiente,
         "kyc_intentos": cliente.kyc_intentos,
+        "kyc_fallido": "true" if cliente.kyc_fallido else "false",
         "perfil_cargado": "true" if cliente.perfil_cargado else "false",
         "conversacion_id": cliente.conversacion_id,
+        "pedido_por_confirmar_hash": cliente.pedido_por_confirmar_hash,
+        "pedido_por_confirmar_resumen": cliente.pedido_por_confirmar_resumen,
     }
 
 

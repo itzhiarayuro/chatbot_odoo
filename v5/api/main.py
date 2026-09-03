@@ -17,6 +17,8 @@ import hmac
 import logging
 import re
 import time
+import unicodedata
+from urllib.parse import urlparse
 from datetime import datetime
 from typing import Any
 from contextlib import asynccontextmanager
@@ -27,6 +29,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from .backends import construir_backend, obtener_backend
+from .canales.formato_chat import para_canal
 from .canales.notificador import Notificador
 from .ciclo import pedido_pendiente_de_pago, procesar_pago, tick_logistica, tick_reservas
 from .config import Config, obtener_config
@@ -35,6 +38,7 @@ from .eventos.lecturas import (
     calcular_atribucion_agregada,
     calcular_cross_sell,
     calcular_embudo,
+    calcular_serie_diaria,
     detalle_cliente,
     detalle_conversacion,
     listar_conversaciones,
@@ -196,11 +200,17 @@ if _origen_panel:
 
 
 class EntradaChat(BaseModel):
-    telefono: str = ""
-    texto: str = ""
-    canal: str = "telegram"
-    chat_id: str = ""
-    imagen_b64: str | None = None
+    # Topes de tamaño: sin ellos la API aceptaba 200.000 caracteres de texto y
+    # una imagen base64 de 8 MB con HTTP 200 (verificado). El texto entra al
+    # prompt del modelo, así que un mensaje largo es costo y latencia reales
+    # por cada turno. Los topes son holgados frente a lo que dejan pasar
+    # WhatsApp (~4.096) y Telegram, así que ningún mensaje legítimo se corta.
+    telefono: str = Field(default="", max_length=40)
+    texto: str = Field(default="", max_length=8_000)
+    canal: str = Field(default="telegram", max_length=40)
+    chat_id: str = Field(default="", max_length=120)
+    # ~7 MB en base64 ≈ 5 MB de foto: más que cualquier comprobante real.
+    imagen_b64: str | None = Field(default=None, max_length=7_000_000)
 
 
 class ItemStock(BaseModel):
@@ -310,6 +320,21 @@ def _enmascarar(valor: str) -> str:
     return "•" * (len(valor) - 4) + valor[-4:]
 
 
+def _sin_tildes(texto: str) -> str:
+    """minúsculas y sin diacríticos, para comparar frases del modelo.
+
+    Los guardarraíles de más abajo buscan frases literales. Comparar contra
+    `texto.lower()` a secas los hacía inútiles en la práctica: los proveedores
+    de IA gratuitos escriben español SIN tildes muy a menudo, y entonces
+    "su pedido esta confirmado" o "ya quedo pagado" pasaban derecho por no
+    coincidir con "está"/"quedó". Verificado contra las respuestas reales de
+    producción: 4 de 5 alucinaciones típicas se colaban por esto."""
+    return "".join(
+        c for c in unicodedata.normalize("NFD", (texto or "").lower())
+        if unicodedata.category(c) != "Mn"
+    )
+
+
 # Frases que afirman que el pago/pedido ya quedó resuelto. El modelo de IA
 # (gratis, sin garantías de fidelidad) puede alucinar una de estas aunque la
 # herramienta real haya dicho lo contrario — pasó en producción: el cliente
@@ -335,8 +360,8 @@ def _corregir_afirmacion_falsa_de_pago(texto: str, backend, telefono: str) -> st
     toca — esto es un backstop, no un reescritor general."""
     if not telefono:
         return texto
-    bajo = texto.lower()
-    if not any(frase in bajo for frase in _FRASES_CONFIRMACION_PAGO):
+    bajo = _sin_tildes(texto)
+    if not any(_sin_tildes(frase) in bajo for frase in _FRASES_CONFIRMACION_PAGO):
         return texto
     pedidos = backend.listar_pedidos(telefono)
     if not pedidos:
@@ -380,13 +405,37 @@ _DOMINIOS_PERMITIDOS = ("checkout.wompi.co", "bit.ly", "google.com")
 _URL_RE = re.compile(r"https?://[^\s)\]]+")
 
 
+def _host_permitido(url: str) -> bool:
+    """True solo si el HOST de la URL es un dominio permitido (o subdominio).
+
+    Antes esto era `any(dominio in url ...)`, un substring sobre la URL
+    entera, y por ahí se colaba cualquier link de phishing que mencionara un
+    dominio permitido en cualquier parte:
+        https://estafa.com/pagar?ref=checkout.wompi.co   -> pasaba
+        https://checkout.wompi.co.attacker.net/pay       -> pasaba
+        https://bit.ly-falso.com/abc                     -> pasaba
+    Justo el guardarraíl que existe para que el bot no le mande al cliente un
+    link de pago falso. Ahora se compara el host exacto, con frontera de punto
+    para los subdominios legítimos."""
+    try:
+        host = (urlparse(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return any(
+        host == dominio or host.endswith("." + dominio)
+        for dominio in _DOMINIOS_PERMITIDOS
+    )
+
+
 def _quitar_urls_inventadas(texto: str) -> str:
     """Elimina del texto cualquier URL que no sea de un dominio que el sistema
     de verdad emite. El link real de pago/factura viaja aparte, como
     documento — nunca debería hacer falta que el modelo lo escriba a mano."""
     def _reemplazar(m: re.Match) -> str:
         url = m.group(0)
-        if any(dominio in url for dominio in _DOMINIOS_PERMITIDOS):
+        if _host_permitido(url):
             return url
         log.warning("URL inventada por el modelo, removida de la respuesta: %s", url)
         return ""
@@ -443,11 +492,23 @@ def _corregir_reenvio_codigo_no_enviado(texto: str, herramientas_usadas: list[st
     Las frases exigen la palabra 'código' explícita — 'reenv' solo no basta:
     el bot también dice "¿le reenvío la autorización de Habeas Data?" y "le
     reenvío la factura", que no tienen nada que ver con el 2FA y no deben
-    tocarse."""
-    bajo = texto.lower()
-    if not any(frase in bajo for frase in _FRASES_REENVIO_CODIGO):
+    tocarse.
+
+    Tampoco se toca el turno si `verificar_codigo_2fa` SÍ corrió: ahí el bot
+    está hablando de VERIFICAR el código que el cliente acaba de mandar, no de
+    reenviar uno. Sin esta excepción el guardarraíl secuestraba respuestas
+    legítimas — bug real en producción: al cliente se le venció el código
+    (OTP_TTL_MINUTOS), `verificar_codigo_2fa` contestó "ese código venció, usa
+    reenviar_codigo_2fa", el modelo respondió "¿le genero un código nuevo?" y
+    este corrector la reemplazó por "tuve un problema técnico". El cliente
+    escribió su código 5 veces seguidas y recibió siempre el mismo error, con
+    el pedido pagado y sin despachar."""
+    bajo = _sin_tildes(texto)
+    if not any(_sin_tildes(frase) in bajo for frase in _FRASES_REENVIO_CODIGO):
         return texto
     if "reenviar_codigo_2fa" in herramientas_usadas:
+        return texto
+    if "verificar_codigo_2fa" in herramientas_usadas:
         return texto
     log.warning(
         "Respuesta corregida: el modelo afirmó haber reenviado el código 2FA "
@@ -463,8 +524,8 @@ def _corregir_pedido_no_registrado(texto: str, avisos: list) -> str:
     """Si el texto suena a pedido confirmado pero ningún aviso de este turno
     fue un documento real (el comprobante que solo sale de un
     registrar_pedido que sí corrió), se reemplaza por un mensaje honesto."""
-    bajo = texto.lower()
-    if not any(frase in bajo for frase in _FRASES_CONFIRMACION_PEDIDO):
+    bajo = _sin_tildes(texto)
+    if not any(_sin_tildes(frase) in bajo for frase in _FRASES_CONFIRMACION_PEDIDO):
         return texto
     if any(getattr(a, "tipo", "") == "documento" for a in avisos):
         return texto
@@ -477,6 +538,66 @@ def _corregir_pedido_no_registrado(texto: str, avisos: list) -> str:
         "Disculpe, tuve un problema técnico y no logré registrar el pedido. "
         "¿Me confirma de nuevo qué necesita para intentarlo otra vez?"
     )
+
+
+# Turnos degradados seguidos por cliente. El rotador marca `degradado=True`
+# cuando ningún proveedor de IA respondió (frase de emergencia) o cuando tuvo
+# que caer al modo sin function calling. Ese campo se calculaba y NO lo leía
+# nadie: en producción, con los proveedores gratuitos agotados, el cliente se
+# quedaba recibiendo "Perdón, se me trabó acá un momento" turno tras turno,
+# para siempre, sin que ningún humano se enterara. Se cuenta en memoria del
+# proceso a propósito: es una alerta operativa, no estado de negocio.
+_degradados_seguidos: dict[str, int] = {}
+_DEGRADADOS_PARA_ESCALAR = 3
+
+_MENSAJE_ESCALAMIENTO_IA = (
+    "Disculpe, tengo un problema técnico que no logro resolver por acá. "
+    "Ya le avisé a un asesor para que lo contacte y le termine el pedido. "
+    "Gracias por la paciencia."
+)
+
+
+async def _vigilar_degradacion(identidad: str, cliente: Cliente,
+                               resultado: "ResultadoAgente", registro) -> None:
+    """Cuenta turnos degradados seguidos y escala a un humano al llegar al tope.
+
+    Si el turno salió bien, el contador se reinicia: solo importan las rachas."""
+    if not resultado.degradado:
+        _degradados_seguidos.pop(identidad, None)
+        return
+
+    seguidos = _degradados_seguidos.get(identidad, 0) + 1
+    _degradados_seguidos[identidad] = seguidos
+    if seguidos < _DEGRADADOS_PARA_ESCALAR:
+        return
+
+    # Se avisa al llegar al tope y luego cada `_DEGRADADOS_PARA_ESCALAR` turnos,
+    # para no inundar al vendedor con un mensaje por cada turno de una caída.
+    if seguidos % _DEGRADADOS_PARA_ESCALAR:
+        return
+
+    log.error(
+        "Cliente %s lleva %d turnos seguidos con la IA degradada — escalando",
+        identidad, seguidos,
+    )
+    resultado.texto = _MENSAJE_ESCALAMIENTO_IA
+    registro.emitir_de_cliente(
+        TipoEvento.ESCALAMIENTO_HUMANO, cliente, actor="sistema",
+        metadata={"motivo": "ia_degradada", "turnos_seguidos": seguidos},
+    )
+    if _config.vendedor_destino and _notificador:
+        await _notificador.enviar_todos([
+            Mensaje(
+                canal=_config.vendedor_canal or cliente.canal,
+                destino=_config.vendedor_destino,
+                tipo="texto",
+                texto=(
+                    f"⚠️ La IA lleva {seguidos} turnos caída con el cliente "
+                    f"{cliente.nombre or identidad} ({cliente.telefono or 'sin teléfono'}). "
+                    "Está esperando respuesta — contáctalo tú."
+                ),
+            )
+        ])
 
 
 # ---------------------------------------------------------------------------
@@ -750,7 +871,10 @@ async def chat(
             return None
         backend.guardar_cliente(cliente)
         ms = int((time.monotonic() - t0) * 1000)
-        return SalidaChat(respuesta=gate.texto, pedir_telefono=False, ms=ms)
+        return SalidaChat(
+            respuesta=para_canal(gate.texto, cliente.canal),
+            pedir_telefono=False, ms=ms,
+        )
 
     # Habeas Data: sin autorización el agente de ventas no corre. Los gates son
     # funciones puras deterministas (flujo.py) que no conocen el registro de
@@ -834,12 +958,19 @@ async def chat(
     # necesita saber si de verdad salió un documento en este turno.
     avisos = _avisos_del_turno(contexto, resultado)
 
+    await _vigilar_degradacion(identidad, cliente, resultado, registro)
+
     resultado.texto = _corregir_afirmacion_falsa_de_pago(resultado.texto, backend, telefono)
     resultado.texto = _quitar_urls_inventadas(resultado.texto)
     resultado.texto = _corregir_pedido_no_registrado(resultado.texto, avisos)
     resultado.texto = _corregir_reenvio_codigo_no_enviado(
         resultado.texto, resultado.herramientas_usadas
     )
+    # El historial tiene que quedar con lo que el cliente VIO, no con lo que el
+    # modelo escribió antes de las correcciones de arriba (ver
+    # MemoriaConversaciones.reemplazar_ultima_respuesta).
+    if _memoria:
+        _memoria.reemplazar_ultima_respuesta(identidad, resultado.texto)
     registro.emitir_de_cliente(
         TipoEvento.RESPUESTA_ENVIADA, cliente, actor="ia",
         metadata={
@@ -876,7 +1007,10 @@ async def chat(
 
     ms = int((time.monotonic() - t0) * 1000)
     return SalidaChat(
-        respuesta=resultado.texto,
+        # Escapado para el canal (ver canales/formato_chat.py): con
+        # parse_mode HTML en Telegram, un "&" o un "<" sin escapar hace que
+        # Telegram rechace el mensaje entero.
+        respuesta=para_canal(resultado.texto, cliente.canal),
         pedir_telefono=resultado.pedir_telefono,
         ms=ms,
     )
@@ -943,7 +1077,17 @@ async def pagos_webhook(request: Request):
     siempre que el evento se procesó (aunque el pago no haya sido aprobado),
     para que Wompi no lo siga reintentando.
     """
-    cuerpo = await request.json()
+    # Wompi reintenta los 5xx indefinidamente, así que un cuerpo ilegible tiene
+    # que responder 400 (definitivo) y no reventar contra el handler global:
+    # el endpoint no lleva token, cualquiera puede mandarle basura.
+    try:
+        cuerpo = await request.json()
+    except Exception:
+        log.warning("Webhook de Wompi con cuerpo que no es JSON, se descarta")
+        return JSONResponse({"ok": False, "detalle": "cuerpo inválido"}, status_code=400)
+    if not isinstance(cuerpo, dict):
+        return JSONResponse({"ok": False, "detalle": "cuerpo inválido"}, status_code=400)
+
     evento = validar_evento(_config, cuerpo)
     registro = obtener_registro_eventos()
 
@@ -1205,8 +1349,24 @@ async def aprobar_pago(
     x_api_key: str | None = Header(default=None),
 ):
     """El vendedor aprueba el pago: la API factura, despacha y le manda la
-    factura al cliente. Reusa el mismo camino que la autovalidación de demo."""
+    factura al cliente. Reusa el mismo camino que la autovalidación de demo.
+
+    Con PAGO=wompi está cerrado salvo que se habilite PERMITIR_APROBACION_MANUAL:
+    igual que /pagos/comprobante, la única verdad del pago es el webhook firmado
+    del banco. Sin este freno, cualquiera con el x-api-key general —el mismo que
+    usan n8n y el webhook de Odoo— facturaba y despachaba un pedido sin que se
+    hubiera cobrado nada. Verificado: un pedido de $500.000 pasaba a FACTURADO
+    con una sola llamada."""
     _verificar_token(x_api_key)
+
+    if _config.pago == "wompi" and not _config.permitir_aprobacion_manual:
+        return {
+            "ok": False,
+            "detalle": (
+                "En modo wompi el pago solo se confirma por el webhook firmado. "
+                "Para aprobar a mano, habilita PERMITIR_APROBACION_MANUAL."
+            ),
+        }
 
     backend = obtener_backend()
     pedido = backend.obtener_pedido(body.pedido_id)
@@ -1217,6 +1377,17 @@ async def aprobar_pago(
             "ok": False,
             "detalle": f"El pedido ya está en {pedido.estado.value}, no se puede aprobar.",
         }
+
+    if _config.pago == "wompi":
+        log.warning(
+            "Aprobación MANUAL de %s en modo wompi (PERMITIR_APROBACION_MANUAL) "
+            "— se factura sin webhook del banco", pedido.pedido_id,
+        )
+        obtener_registro_eventos().emitir(
+            TipoEvento.PAGO_APROBADO_MANUAL, actor="vendedor",
+            telefono=pedido.telefono, canal=pedido.canal, pedido_id=pedido.pedido_id,
+            metadata={"total": pedido.total},
+        )
 
     pedido_act, mensajes = await procesar_pago(
         _config, backend, pedido,
@@ -1539,6 +1710,16 @@ async def analitica_cross_sell(
     _verificar_token_config(x_api_key)
     almacen = obtener_registro_eventos().almacen
     return calcular_cross_sell(almacen, _parsear_fecha(desde), _parsear_fecha(hasta))
+
+
+@app.get("/analitica/serie-diaria", tags=["analítica"])
+async def analitica_serie_diaria(
+    desde: str | None = None, hasta: str | None = None,
+    x_api_key: str | None = Header(default=None),
+):
+    _verificar_token_config(x_api_key)
+    almacen = obtener_registro_eventos().almacen
+    return calcular_serie_diaria(almacen, _parsear_fecha(desde), _parsear_fecha(hasta))
 
 
 @app.get("/analitica/conversaciones", tags=["analítica"])

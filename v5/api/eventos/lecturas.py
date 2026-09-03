@@ -14,7 +14,7 @@ construir esa infraestructura antes de que el volumen real la justifique.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .almacenes.base import AlmacenEventos
 from .modelos import Evento, TipoAtribucion, TipoEvento
@@ -112,6 +112,58 @@ def calcular_cross_sell(almacen: AlmacenEventos, desde: datetime | None,
         "valor_incremental": round(valor_incremental, 2),
         "top_ofrecidas": sorted(ofrecidas_por_ref.items(), key=lambda kv: -kv[1])[:10],
     }
+
+
+def calcular_serie_diaria(almacen: AlmacenEventos, desde: datetime | None,
+                          hasta: datetime | None) -> list[dict]:
+    """Serie por día del canal: monto vendido (de las atribuciones), pedidos
+    creados y conversaciones iniciadas. Alimenta la gráfica de tendencia del
+    dashboard.
+
+    Rellena los días sin actividad con ceros entre el primer y el último día
+    con datos (o el rango pedido, si se dio), para que la línea no tenga
+    huecos. Misma estrategia de "leer el rango y agregar en Python" que el
+    resto de este módulo — ver la nota de rendimiento arriba."""
+    eventos = almacen.consultar(
+        desde=desde, hasta=hasta,
+        tipos=[TipoEvento.CONVERSACION_INICIADA, TipoEvento.PEDIDO_CREADO],
+        limite=50_000,
+    )
+    atribuciones = almacen.listar_atribuciones(desde=desde, hasta=hasta, limite=50_000)
+
+    monto: dict[str, float] = {}
+    pedidos: dict[str, set[str]] = {}
+    convs: dict[str, set[str]] = {}
+
+    for a in atribuciones:
+        d = a.creada_en.date().isoformat()
+        monto[d] = round(monto.get(d, 0.0) + a.monto, 2)
+    for e in eventos:
+        d = e.ocurrido_en.date().isoformat()
+        if e.tipo == TipoEvento.PEDIDO_CREADO and e.pedido_id:
+            pedidos.setdefault(d, set()).add(e.pedido_id)
+        elif e.tipo == TipoEvento.CONVERSACION_INICIADA and e.conversacion_id:
+            convs.setdefault(d, set()).add(e.conversacion_id)
+
+    con_datos = set(monto) | set(pedidos) | set(convs)
+    if not con_datos and not (desde and hasta):
+        return []
+
+    inicio = desde.date() if desde else datetime.fromisoformat(min(con_datos)).date()
+    fin = hasta.date() if hasta else datetime.fromisoformat(max(con_datos)).date()
+
+    salida = []
+    dia = inicio
+    while dia <= fin:
+        d = dia.isoformat()
+        salida.append({
+            "fecha": d,
+            "ventas_monto": monto.get(d, 0.0),
+            "pedidos": len(pedidos.get(d, ())),
+            "conversaciones": len(convs.get(d, ())),
+        })
+        dia += timedelta(days=1)
+    return salida
 
 
 def listar_conversaciones(almacen: AlmacenEventos, desde: datetime | None,

@@ -56,6 +56,40 @@ def test_embudo_con_token_cuenta_conversaciones_y_pedidos():
     assert cuerpo["despachos"] == 0
 
 
+def test_serie_diaria_rellena_dias_sin_actividad():
+    from datetime import datetime
+
+    client, _, registro = _cliente_de_prueba()
+    almacen = registro.almacen
+    almacen.registrar(Evento(
+        tipo=TipoEvento.CONVERSACION_INICIADA, conversacion_id="c1",
+        ocurrido_en=datetime(2026, 9, 1, 10, 0),
+    ))
+    almacen.registrar(Evento(
+        tipo=TipoEvento.PEDIDO_CREADO, conversacion_id="c1", pedido_id="P1",
+        ocurrido_en=datetime(2026, 9, 3, 12, 0),
+    ))
+    almacen.guardar_atribucion(Atribucion(
+        pedido_id="P1", tipo=TipoAtribucion.VENTA_DIRECTA_IA, monto=90_000,
+        creada_en=datetime(2026, 9, 3, 12, 5),
+    ))
+
+    r = client.get("/analitica/serie-diaria", headers=_cabecera())
+    assert r.status_code == 200
+    serie = r.json()
+    assert [d["fecha"] for d in serie] == ["2026-09-01", "2026-09-02", "2026-09-03"]
+    assert serie[0]["conversaciones"] == 1 and serie[0]["ventas_monto"] == 0.0
+    assert serie[1] == {
+        "fecha": "2026-09-02", "ventas_monto": 0.0, "pedidos": 0, "conversaciones": 0,
+    }
+    assert serie[2]["pedidos"] == 1 and serie[2]["ventas_monto"] == 90_000
+
+
+def test_serie_diaria_sin_token_rechaza():
+    client, _, _ = _cliente_de_prueba()
+    assert client.get("/analitica/serie-diaria").status_code == 401
+
+
 def test_atribucion_agrega_por_tipo():
     client, _, registro = _cliente_de_prueba()
     registro.almacen.guardar_atribucion(

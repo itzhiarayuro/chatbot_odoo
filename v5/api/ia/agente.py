@@ -65,6 +65,23 @@ class MemoriaConversaciones:
         if exceso > 0:
             del hilo[:exceso]
 
+    def reemplazar_ultima_respuesta(self, identidad: str, texto: str) -> None:
+        """Deja en el historial lo que el cliente REALMENTE vio.
+
+        Los guardarraíles de `main.py` corrigen el texto DESPUÉS de que el
+        agente ya lo guardó acá. Sin esto, el modelo recuerda su propia
+        alucinación y el cliente vio otra cosa: en el turno siguiente el modelo
+        vuelve a redactar sobre lo que él cree que dijo, el guardarraíl vuelve
+        a corregir, y el bucle no se rompe solo. Pasó en producción — el
+        cliente recibió cinco veces seguidas el mismo "tuve un problema
+        técnico"."""
+        hilo = self._por_identidad.get(identidad)
+        if not hilo or hilo[-1].role != "assistant":
+            return
+        if not texto:
+            return
+        hilo[-1].content = texto
+
     def aperturas_recientes(self, identidad: str, cuantas: int = 3) -> list[str]:
         """Primeras líneas de las últimas respuestas, para prohibir repetirlas."""
         salida = []

@@ -51,3 +51,7 @@ htmlcov/
 # Logs (but not AIMemory/work.log)
 *.log
 !AIMemory/work.log
+
+# Variables de despliegue con secretos (nunca subir al repo)
+env-vars.yaml
+*env-vars.yaml

@@ -38,8 +38,11 @@ PANEL_ANALITICA_ORIGEN=http://localhost:3000   # o el dominio real del panel des
 
 ## Páginas
 
-- `/` — Dashboard: embudo comercial, atribución (de dónde vino la venta),
-  venta cruzada.
+- `/` — Dashboard: KPIs (ventas del canal, ticket promedio, cierre
+  conversación→venta, venta incremental), tendencia de ventas por día
+  (`/analitica/serie-diaria`), embudo comercial con % de conversión por
+  etapa, atribución (donut) y venta cruzada con referencias más sugeridas.
+  Gráficas en SVG propio, sin librerías.
 - `/conversaciones` — listado con filtro por fecha; cada fila abre el
   detalle completo (línea de tiempo de eventos + atribución).
 - `/clientes` — búsqueda por ID de cliente → historial, productos

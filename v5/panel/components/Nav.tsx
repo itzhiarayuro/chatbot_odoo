@@ -15,10 +15,17 @@ export function Nav() {
   const { apiUrl, token, setApiUrl, setToken, listo } = useConexion();
 
   return (
-    <header className="border-b border-neutral-200 dark:border-neutral-800">
+    <header className="border-b border-borde bg-surface">
       <div className="mx-auto max-w-6xl px-4 py-3 flex flex-wrap items-center gap-4">
-        <span className="font-semibold text-sm tracking-tight whitespace-nowrap">
-          Canal comercial IA
+        <span className="flex items-center gap-2 font-semibold text-sm tracking-tight whitespace-nowrap">
+          <span
+            className="inline-flex items-center justify-center w-6 h-6 rounded-md text-white text-xs font-bold"
+            style={{ background: "var(--accent)" }}
+          >
+            TR
+          </span>
+          La Tienda Del Repuesto
+          <span className="text-muted font-normal">· Canal IA</span>
         </span>
         <nav className="flex gap-4 text-sm">
           {ENLACES.map((e) => (
@@ -28,7 +35,7 @@ export function Nav() {
               className={
                 pathname === e.href
                   ? "font-medium underline underline-offset-4"
-                  : "text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
+                  : "text-muted hover:text-foreground"
               }
             >
               {e.etiqueta}
@@ -37,13 +44,13 @@ export function Nav() {
         </nav>
         <div className="ml-auto flex items-center gap-2 text-xs">
           <input
-            className="border border-neutral-300 dark:border-neutral-700 rounded px-2 py-1 w-56 bg-transparent"
+            className="border border-borde rounded px-2 py-1 w-56 bg-transparent text-foreground"
             placeholder="URL de la API (ej. http://localhost:8080)"
             value={listo ? apiUrl : ""}
             onChange={(e) => setApiUrl(e.target.value)}
           />
           <input
-            className="border border-neutral-300 dark:border-neutral-700 rounded px-2 py-1 w-44 bg-transparent"
+            className="border border-borde rounded px-2 py-1 w-44 bg-transparent text-foreground"
             placeholder="Token (CONFIG_ADMIN_TOKEN)"
             type="password"
             value={listo ? token : ""}

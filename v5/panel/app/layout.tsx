@@ -5,7 +5,7 @@ import { ConexionProvider } from "@/lib/conexion";
 import { Nav } from "@/components/Nav";
 
 export const metadata: Metadata = {
-  title: "Canal comercial IA — Panel",
+  title: "Canal IA — La Tienda Del Repuesto",
   description: "De dónde vino cada venta del canal comercial IA",
 };
 

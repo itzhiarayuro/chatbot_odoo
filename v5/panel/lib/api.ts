@@ -24,6 +24,13 @@ export type CrossSell = {
   top_ofrecidas: [string, number][];
 };
 
+export type PuntoSerie = {
+  fecha: string;
+  ventas_monto: number;
+  pedidos: number;
+  conversaciones: number;
+};
+
 export type ConversacionResumen = {
   conversacion_id: string;
   telefono: string;
@@ -122,6 +129,8 @@ export const api = {
     pedir<AtribucionAgregada>(apiUrl, token, "/analitica/atribucion", { desde, hasta }),
   crossSell: (apiUrl: string, token: string, desde?: string, hasta?: string) =>
     pedir<CrossSell>(apiUrl, token, "/analitica/cross-sell", { desde, hasta }),
+  serieDiaria: (apiUrl: string, token: string, desde?: string, hasta?: string) =>
+    pedir<PuntoSerie[]>(apiUrl, token, "/analitica/serie-diaria", { desde, hasta }),
   conversaciones: (apiUrl: string, token: string, desde?: string, hasta?: string) =>
     pedir<ConversacionResumen[]>(apiUrl, token, "/analitica/conversaciones", { desde, hasta }),
   conversacion: (apiUrl: string, token: string, id: string) =>

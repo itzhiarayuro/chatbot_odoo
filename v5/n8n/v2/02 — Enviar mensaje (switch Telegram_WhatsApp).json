@@ -70,7 +70,8 @@
         "chatId": "={{ $('Webhook entrada').first().json.body.destino }}",
         "text": "={{ $('Webhook entrada').first().json.body.texto }}",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "3f1296bc-267a-478f-b9fb-9df26f988f4e",
@@ -95,7 +96,8 @@
         "chatId": "={{ $('Webhook entrada').first().json.body.destino }}",
         "binaryData": true,
         "additionalFields": {
-          "caption": "={{ $('Webhook entrada').first().json.body.texto }}"
+          "caption": "={{ $('Webhook entrada').first().json.body.texto }}",
+          "parse_mode": "HTML"
         }
       },
       "id": "4638ee8d-69b5-42e7-a7a1-87ba6da1ab8f",

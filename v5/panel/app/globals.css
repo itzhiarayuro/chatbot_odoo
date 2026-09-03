@@ -1,19 +1,37 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f6f7f9;
+  --surface: #ffffff;
+  --foreground: #14181f;
+  --muted: #667085;
+  --border: #e4e7ec;
+  --accent: #1f6feb;
+  --accent-soft: #e8f0fe;
+  --positivo: #12805c;
+  --track: #eef0f3;
 }
 
 @theme inline {
   --color-background: var(--background);
+  --color-surface: var(--surface);
   --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-borde: var(--border);
+  --color-accent: var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --background: #0b0e13;
+    --surface: #141922;
+    --foreground: #e6e9ef;
+    --muted: #94a0b3;
+    --border: #232a35;
+    --accent: #4f9bff;
+    --accent-soft: #17233a;
+    --positivo: #2fbd8f;
+    --track: #1c222c;
   }
 }
 
@@ -21,4 +39,11 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+.tarjeta {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
 }

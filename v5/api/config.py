@@ -233,12 +233,25 @@ class Config:
     # la demo — pero un pedido con correo en ficha SÍ exige el código.
     gmail_usuario: str = field(default_factory=lambda: _txt("GMAIL_USUARIO", ""))
     gmail_app_password: str = field(default_factory=lambda: _txt("GMAIL_APP_PASSWORD", ""))
-    otp_ttl_minutos: float = field(default_factory=lambda: _num("OTP_TTL_MINUTOS", 5))
+    # 15 min, no 5: en WhatsApp/Telegram entre que el cliente confirma, abre
+    # el link, paga y vuelve al chat se van varios minutos. Con 5 el código
+    # vencía antes de que alcanzara a escribirlo — pasó en producción con un
+    # pedido ya pagado de $6.5M.
+    otp_ttl_minutos: float = field(default_factory=lambda: _num("OTP_TTL_MINUTOS", 15))
     otp_max_intentos: int = field(default_factory=lambda: int(_num("OTP_MAX_INTENTOS", 3)))
     # Tope de códigos NUEVOS por pedido (el inicial + cada reenvío). Sin esto,
     # equivocarse o dejar vencer un código no cuesta nada: basta pedir otro,
     # con otros 3 intentos de adivinanza cada vez — intentos infinitos en la
     # práctica. Reportado en vivo: un cliente pidió 3 códigos seguidos.
+    # Escape para el vendedor: con PAGO=wompi, /pagos/aprobar está cerrado por
+    # defecto (el pago solo lo confirma el webhook firmado del banco). Si el
+    # comercio de verdad necesita aprobar a mano —el cliente pagó en efectivo
+    # en mostrador, por ejemplo— se habilita explícitamente y queda registrado
+    # como evento. Nunca por defecto: con el token compartido con n8n, esto
+    # facturaba y despachaba pedidos sin que Wompi hubiera cobrado un peso.
+    permitir_aprobacion_manual: bool = field(
+        default_factory=lambda: _bool("PERMITIR_APROBACION_MANUAL", False)
+    )
     otp_max_reenvios: int = field(default_factory=lambda: int(_num("OTP_MAX_REENVIOS", 3)))
 
     # --- reservas con vencimiento (Fase 7) -------------------------------------

@@ -2,6 +2,30 @@ export function formatearMoneda(valor: number): string {
   return "$" + Math.round(valor).toLocaleString("es-CO");
 }
 
+/** Compacta para ejes de gráfica: $1,2M, $850k, $0. */
+export function formatearMonedaCorta(valor: number): string {
+  const n = Math.round(valor);
+  if (n >= 1_000_000) return "$" + (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1).replace(".", ",") + "M";
+  if (n >= 1_000) return "$" + Math.round(n / 1_000) + "k";
+  return "$" + n;
+}
+
+export function formatearPct(fraccion: number, decimales = 0): string {
+  return (fraccion * 100).toFixed(decimales).replace(".", ",") + "%";
+}
+
+/** "1 sep" — para el eje X de la tendencia. */
+export function formatearDiaCorto(iso: string): string {
+  try {
+    return new Date(iso + "T12:00:00").toLocaleDateString("es-CO", {
+      day: "numeric",
+      month: "short",
+    });
+  } catch {
+    return iso;
+  }
+}
+
 export function formatearFecha(iso: string): string {
   try {
     return new Date(iso).toLocaleString("es-CO", {

@@ -18,17 +18,23 @@ log = logging.getLogger(__name__)
 _REINTENTOS = 2
 
 
+from .formato_chat import para_canal
+
+
 def ajustar_para_canal(msg: Mensaje) -> dict:
     """Convierte un Mensaje al formato que el flujo n8n espera recibir.
 
     El flujo 02-enviar-mensaje.json hace el switch Telegram/WhatsApp basado
-    en el campo "canal". Este contrato es el único punto de acoplamiento.
+    en el campo "canal". Este contrato es el único punto de acoplamiento —
+    por eso el escapado para el canal se hace acá y no en cada herramienta:
+    así lo heredan los links de pago, los pies de foto de los PDFs y los
+    avisos al vendedor sin excepción (ver canales/formato_chat.py).
     """
     base = {
         "canal": msg.canal,
         "destino": msg.destino,
         "tipo": msg.tipo,
-        "texto": msg.texto or "",
+        "texto": para_canal(msg.texto or "", msg.canal),
     }
     if msg.tipo == "documento":
         base["archivo_b64"] = msg.archivo_b64 or ""

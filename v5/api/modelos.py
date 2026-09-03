@@ -244,6 +244,10 @@ class Cliente(BaseModel):
     # explícito sobre ESE resumen exacto (hash de líneas+total) antes de
     # crear el pedido — si el carrito cambia entre medias, el hash cambia y
     # se vuelve a pedir confirmación en vez de arrastrar un "sí" viejo.
+    # KYC agotado en esta conversación: la ficha se desadoptó y NO se puede
+    # volver a adoptar ninguna (ni por gate_nit ni por las herramientas del
+    # modelo). Ver gate_kyc y aplicar_ficha en flujo.py.
+    kyc_fallido: bool = False
     pedido_por_confirmar_hash: str = ""
     pedido_por_confirmar_resumen: str = ""
     # --- v5: trazabilidad ------------------------------------------------------

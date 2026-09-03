@@ -155,7 +155,8 @@
         "chatId": "={{ $('Normalizar mensaje').first().json.chat_id }}",
         "text": "={{ $json.respuesta }}",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "80c3477a-9375-427a-91ba-856a81d32219",
@@ -179,7 +180,8 @@
         "chatId": "={{ $('Normalizar mensaje').first().json.chat_id }}",
         "text": "={{ $json.respuesta }}",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "55fda6fb-4ff3-4380-ae87-42189cdb805e",

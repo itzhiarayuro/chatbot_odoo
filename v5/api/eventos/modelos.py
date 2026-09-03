@@ -54,6 +54,9 @@ class TipoEvento(str, Enum):
     PAGO_CONFIRMADO = "PAGO_CONFIRMADO"
     PAGO_PARCIAL = "PAGO_PARCIAL"
     PAGO_RECHAZADO = "PAGO_RECHAZADO"
+    # Aprobación a mano desde el panel estando en modo wompi: salta el webhook
+    # firmado del banco, así que tiene que quedar rastro de quién y cuándo.
+    PAGO_APROBADO_MANUAL = "PAGO_APROBADO_MANUAL"
     SOBREPAGO_DETECTADO = "SOBREPAGO_DETECTADO"
 
     # --- venta ----------------------------------------------------------------
