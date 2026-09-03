@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from urllib.parse import urlencode
+from uuid import uuid4
 
 from ..config import Config
 
@@ -27,28 +28,62 @@ def _sha256(texto: str) -> str:
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()
 
 
+# Wompi exige que una `reference` jamás se reutilice — para siempre, en toda
+# la vida de la cuenta. `pedido_id` (PED-000001, PED-000002…) en cambio es
+# secuencial y se reinicia con cualquier reset de demo
+# (`/admin/reiniciar-conversaciones`) o con el backend en memoria. Sin esto,
+# el primer pedido después de un reset choca con un intento de pago viejo
+# que usó ese mismo pedido_id — bug real reportado: "la referencia ya ha
+# sido usada" en el primer pedido de una demo nueva.
+#
+# `_MARCA_SUFIJO` nunca puede aparecer al inicio de un pedido_id real (que
+# siempre termina en dígitos, ver `Backend.siguiente_consecutivo`), así que
+# sirve para distinguir sin ambigüedad una referencia CON sufijo de una
+# generada antes de este fix (sin sufijo, el pedido_id tal cual).
+_MARCA_SUFIJO = "x"
+
+
+def referencia_unica(pedido_id: str) -> str:
+    """Referencia de checkout para Wompi: reconocible (conserva el pedido_id)
+    pero distinta en cada intento de pago, para que un reset de demo o un
+    reenvío de link nunca choquen con una referencia ya usada."""
+    return f"{pedido_id}-{_MARCA_SUFIJO}{uuid4().hex[:10]}"
+
+
+def pedido_id_desde_referencia(referencia: str) -> str:
+    """Inversa de `referencia_unica`. Con una referencia de antes de este fix
+    (sin sufijo) devuelve la referencia tal cual — ya era el pedido_id."""
+    base, separador, sufijo = referencia.rpartition("-")
+    if separador and sufijo.startswith(_MARCA_SUFIJO):
+        return base
+    return referencia
+
+
 def firma_integridad(reference: str, amount_in_cents: int, currency: str,
                      secreto: str) -> str:
     return _sha256(f"{reference}{amount_in_cents}{currency}{secreto}")
 
 
-def generar_link(config: Config, pedido_id: str, total: float,
+def generar_link(config: Config, referencia: str, total: float,
                  redirect_url: str = "") -> str:
     """URL de Web Checkout de Wompi para pagar un pedido de una sola vez.
 
-    `pedido_id` se manda tal cual como `reference`: es la misma referencia que
-    después llega en el webhook, y es con la que se ubica el pedido.
+    `referencia` se manda tal cual como `reference` de Wompi — debe venir de
+    `referencia_unica()`, nunca ser el `pedido_id` a secas: Wompi no deja
+    reutilizar una `reference` jamás, y `pedido_id` se reinicia con cada
+    reset de demo. El webhook recupera el pedido real con
+    `pedido_id_desde_referencia()`.
     """
     amount_in_cents = round(total * 100)
     currency = "COP"
     firma = firma_integridad(
-        pedido_id, amount_in_cents, currency, config.wompi_integrity_secret
+        referencia, amount_in_cents, currency, config.wompi_integrity_secret
     )
     parametros = {
         "public-key": config.wompi_public_key,
         "currency": currency,
         "amount-in-cents": amount_in_cents,
-        "reference": pedido_id,
+        "reference": referencia,
         "signature:integrity": firma,
     }
     if redirect_url:

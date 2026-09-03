@@ -31,7 +31,7 @@ from ..modelos import (
     TipoCliente,
     ahora,
 )
-from ..pagos.wompi import generar_link
+from ..pagos.wompi import generar_link, referencia_unica
 from ..precios import calcular_flete, precio_para
 from ..seguridad.otp import enviar_codigo, expira_en, generar_codigo
 from .catalogo import buscar_uno, productos_disponibles
@@ -318,7 +318,7 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         desglose = f"Total {config.moneda}{pedido.total:,.0f}"
 
     if config.pago == "wompi":
-        link = generar_link(config, pedido.pedido_id, pedido.total)
+        link = generar_link(config, referencia_unica(pedido.pedido_id), pedido.total)
         ctx.registro.emitir_de_cliente(
             TipoEvento.PAGO_LINK_GENERADO,
             ctx.cliente,
@@ -479,7 +479,9 @@ def _consultar_pedido(entrada: EntradaConsultarPedido, ctx: Contexto) -> str:
     elif pedido.estado == EstadoPedido.PENDIENTE_PAGO and ctx.config.pago == "wompi":
         # El cliente puede pedir el link de nuevo (se perdió, no le llegó,
         # etc.) — se regenera y se manda el URL real, nunca "ya te lo envié".
-        link = generar_link(ctx.config, pedido.pedido_id, pedido.total)
+        # Referencia NUEVA cada vez (nunca pedido.pedido_id tal cual): Wompi
+        # no deja reusar una reference, ni siquiera para el mismo pedido.
+        link = generar_link(ctx.config, referencia_unica(pedido.pedido_id), pedido.total)
         partes.append(f"Link de pago: {link}")
     return " ".join(partes)
 

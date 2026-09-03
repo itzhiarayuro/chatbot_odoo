@@ -59,7 +59,7 @@ from .ia.rotador import Rotador
 from .modelos import (
     Carrito, Cliente, EstadoPedido, Mensaje, PagoParcial, Producto, ahora, redondear,
 )
-from .pagos.wompi import validar_evento
+from .pagos.wompi import pedido_id_desde_referencia, validar_evento
 from .panel import PANEL_HTML
 from .panel_config import PANEL_CONFIG_HTML
 from .secretos import guardar_config_mutable
@@ -960,9 +960,13 @@ async def pagos_webhook(request: Request):
         return {"ok": True, "procesado": False}
 
     backend = obtener_backend()
-    pedido = backend.obtener_pedido(evento.referencia)
+    # La referencia que volvió del checkout trae un sufijo aleatorio (ver
+    # pagos.wompi.referencia_unica) para que nunca choque con una ya usada —
+    # el pedido real se busca por el pedido_id que esa referencia envuelve.
+    pedido_id = pedido_id_desde_referencia(evento.referencia)
+    pedido = backend.obtener_pedido(pedido_id)
     if not pedido:
-        log.warning("Webhook Wompi aprobado pero no existe el pedido %s", evento.referencia)
+        log.warning("Webhook Wompi aprobado pero no existe el pedido %s", pedido_id)
         return {"ok": True, "procesado": False, "detalle": "pedido no encontrado"}
 
     if pedido.estado in (EstadoPedido.PAGADO, EstadoPedido.FACTURADO):
