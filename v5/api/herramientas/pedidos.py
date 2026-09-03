@@ -280,6 +280,7 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         codigo_2fa = generar_codigo()
         pedido.dosfa_codigo = codigo_2fa
         pedido.dosfa_expira_en = expira_en(config)
+        pedido.dosfa_reenvios = 1  # el inicial cuenta para el tope de OTP_MAX_REENVIOS
         enviar_codigo(config, ctx.cliente.correo, codigo_2fa, numero)
 
     ctx.backend.guardar_pedido(pedido)

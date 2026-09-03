@@ -306,6 +306,13 @@ class Pedido(BaseModel):
     dosfa_codigo: str = ""
     dosfa_expira_en: datetime | None = None
     dosfa_intentos: int = 0
+    # Cuántas veces se ha (re)generado un código para este pedido (el inicial
+    # cuenta). Distinto de dosfa_intentos (que cuenta adivinanzas incorrectas
+    # sobre UN código y se reinicia con cada reenvío) — sin este contador
+    # aparte, reenviar_codigo_2fa da intentos infinitos: cada "código nuevo"
+    # resetea dosfa_intentos a 0, así que un código vencido o mal escrito
+    # nunca agota el candado, solo hay que pedir otro. Ver otp_max_reenvios.
+    dosfa_reenvios: int = 0
     dosfa_verificado: bool = False
     despachado: bool = False
     # --- bodega + flete -------------------------------------------------------

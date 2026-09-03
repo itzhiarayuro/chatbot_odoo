@@ -235,6 +235,11 @@ class Config:
     gmail_app_password: str = field(default_factory=lambda: _txt("GMAIL_APP_PASSWORD", ""))
     otp_ttl_minutos: float = field(default_factory=lambda: _num("OTP_TTL_MINUTOS", 5))
     otp_max_intentos: int = field(default_factory=lambda: int(_num("OTP_MAX_INTENTOS", 3)))
+    # Tope de códigos NUEVOS por pedido (el inicial + cada reenvío). Sin esto,
+    # equivocarse o dejar vencer un código no cuesta nada: basta pedir otro,
+    # con otros 3 intentos de adivinanza cada vez — intentos infinitos en la
+    # práctica. Reportado en vivo: un cliente pidió 3 códigos seguidos.
+    otp_max_reenvios: int = field(default_factory=lambda: int(_num("OTP_MAX_REENVIOS", 3)))
 
     # --- reservas con vencimiento (Fase 7) -------------------------------------
     reserva_ttl_horas: float = field(default_factory=lambda: _num("RESERVA_TTL_HORAS", 24))

@@ -263,3 +263,70 @@ async def test_reenviar_codigo_pedido_ya_verificado(config, monkeypatch):
     monkeypatch.setattr(seguridad, "enviar_codigo", lambda *a, **k: True)
     texto = _reenviar(EntradaReenviarOTP(), ctx)
     assert "ya estaba verificado" in texto.lower()
+
+
+def test_registrar_pedido_cuenta_el_codigo_inicial_como_un_reenvio(config):
+    """dosfa_reenvios arranca en 1 con el código inicial — si arrancara en 0,
+    reenviar_codigo_2fa daría OTP_MAX_REENVIOS+1 códigos reales en total."""
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    confirmar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+    pedido = backend.listar_pedidos()[0]
+    assert pedido.dosfa_reenvios == 1
+
+
+def test_reenviar_codigo_tiene_un_tope(config, monkeypatch):
+    """Bug reportado en vivo: un cliente pidió código nuevo repetidamente sin
+    ningún límite — cada reenvío reiniciaba dosfa_intentos a 0, dando
+    intentos infinitos en la práctica. Tras agotar OTP_MAX_REENVIOS, ya no
+    debe generarse otro código."""
+    from ..herramientas import seguridad
+
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    confirmar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+    pedido = backend.listar_pedidos()[0]
+    codigo_inicial = pedido.dosfa_codigo
+
+    monkeypatch.setattr(seguridad, "enviar_codigo", lambda *a, **k: True)
+    # El inicial ya cuenta como 1: con el tope en 3, solo caben 2 reenvíos más.
+    _reenviar(EntradaReenviarOTP(), ctx)
+    _reenviar(EntradaReenviarOTP(), ctx)
+    agotado = backend.obtener_pedido(pedido.pedido_id)
+    assert agotado.dosfa_reenvios == config.otp_max_reenvios
+    codigo_antes_de_agotar = agotado.dosfa_codigo
+    assert codigo_antes_de_agotar != codigo_inicial
+
+    resultado = _reenviar(EntradaReenviarOTP(), ctx)
+    texto = resultado[0] if isinstance(resultado, tuple) else resultado
+    assert "asesor humano" in texto.lower()
+
+    # No se generó un cuarto código: el que había antes de agotar sigue vigente.
+    final = backend.obtener_pedido(pedido.pedido_id)
+    assert final.dosfa_codigo == codigo_antes_de_agotar
+    assert final.dosfa_reenvios == config.otp_max_reenvios
+
+
+def test_reenviar_codigo_agotado_avisa_al_vendedor(monkeypatch):
+    from ..config import Config
+    from ..herramientas import seguridad
+
+    config = Config()
+    config.vendedor_destino = "3009999999"
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    confirmar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+    monkeypatch.setattr(seguridad, "enviar_codigo", lambda *a, **k: True)
+    for _ in range(config.otp_max_reenvios - 1):
+        _reenviar(EntradaReenviarOTP(), ctx)
+
+    texto, mensajes = _reenviar(EntradaReenviarOTP(), ctx)
+    assert "asesor humano" in texto.lower()
+    assert len(mensajes) == 1
+    assert mensajes[0].destino == "3009999999"

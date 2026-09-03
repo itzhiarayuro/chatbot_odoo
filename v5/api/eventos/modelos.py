@@ -62,9 +62,9 @@ class TipoEvento(str, Enum):
     DESPACHO_LIBERADO = "DESPACHO_LIBERADO"
     RESERVA_EXPIRADA = "RESERVA_EXPIRADA"
 
-    # Todavía no lo emite nadie: hoy el sistema no tiene traspaso a humano.
-    # Existe porque la atribución sí distingue una venta cerrada por una
-    # persona, y el día que exista ese traspaso solo hay que emitirlo acá.
+    # Único traspaso a humano que existe hoy: se agotaron los códigos 2FA
+    # (ver herramientas/seguridad.py). Cualquier otro caso de "esto lo tiene
+    # que ver una persona" que se agregue después emite este mismo evento.
     ESCALAMIENTO_HUMANO = "ESCALAMIENTO_HUMANO"
 
 

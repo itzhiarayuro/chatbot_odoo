@@ -10,7 +10,8 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from ..ciclo import facturar_y_notificar, iniciar_despacho
-from ..modelos import EstadoPedido, ahora
+from ..eventos.modelos import TipoEvento
+from ..modelos import EstadoPedido, Mensaje, ahora
 from ..seguridad.otp import enviar_codigo, expira_en, generar_codigo
 from .registro import Contexto, Herramienta
 
@@ -56,7 +57,7 @@ def _pedido_objetivo_reenvio(ctx: Contexto, pedido_id: str):
     return candidatos[0]
 
 
-def _reenviar(entrada: EntradaReenviarOTP, ctx: Contexto) -> str:
+def _reenviar(entrada: EntradaReenviarOTP, ctx: Contexto):
     pedido = _pedido_objetivo_reenvio(ctx, entrada.pedido_id.strip())
     if not pedido:
         return "No tengo un pedido suyo esperando código de verificación."
@@ -68,10 +69,47 @@ def _reenviar(entrada: EntradaReenviarOTP, ctx: Contexto) -> str:
             "mandarle un código nuevo. Pídele el correo antes de seguir."
         )
 
+    # Tope de códigos NUEVOS por pedido (Fase 6+): reenviar_codigo_2fa antes
+    # reiniciaba dosfa_intentos sin límite — equivocarse o dejar vencer un
+    # código no costaba nada, bastaba pedir otro, con otros
+    # OTP_MAX_INTENTOS de adivinanza cada vez. Reportado en vivo: un cliente
+    # pidió códigos nuevos repetidamente sin ningún tope.
+    if pedido.dosfa_reenvios >= ctx.config.otp_max_reenvios:
+        ctx.registro.emitir_de_cliente(
+            TipoEvento.ESCALAMIENTO_HUMANO,
+            ctx.cliente,
+            actor="sistema",
+            pedido_id=pedido.pedido_id,
+            metadata={"motivo": "codigos_2fa_agotados", "reenvios": pedido.dosfa_reenvios},
+        )
+        mensajes = []
+        if ctx.config.vendedor_destino:
+            mensajes.append(
+                Mensaje(
+                    canal=ctx.config.vendedor_canal or ctx.canal,
+                    destino=ctx.config.vendedor_destino,
+                    tipo="texto",
+                    texto=(
+                        f"⚠️ Pedido {pedido.pedido_id} ({ctx.telefono}) agotó "
+                        f"los {ctx.config.otp_max_reenvios} códigos de "
+                        "verificación disponibles. Contáctalo para verificarlo "
+                        "por otro medio."
+                    ),
+                )
+            )
+        return (
+            "Ya se generaron todos los códigos de verificación disponibles "
+            "para este pedido. Dile al cliente que un asesor humano lo va a "
+            "contactar para verificarlo por otro medio — no le ofrezcas otro "
+            "código ni llames de nuevo a esta herramienta para este pedido.",
+            mensajes,
+        )
+
     codigo = generar_codigo()
     pedido.dosfa_codigo = codigo
     pedido.dosfa_expira_en = expira_en(ctx.config)
     pedido.dosfa_intentos = 0
+    pedido.dosfa_reenvios += 1
     ctx.backend.guardar_pedido(pedido)
 
     # enviar_codigo devuelve False si de verdad no salió (sin credenciales de
