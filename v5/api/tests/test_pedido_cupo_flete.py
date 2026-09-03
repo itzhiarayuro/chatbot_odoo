@@ -81,3 +81,42 @@ def test_cliente_sin_condiciones_bodega_por_direccion(config):
     assert pedido.bodega_asignada == "CAL"
     # Sin condiciones paga precio de lista.
     assert pedido.lineas[0].precio_unitario == 320
+
+
+def test_el_cupo_cuenta_lo_ya_comprometido_en_otros_pedidos(config):
+    """Bug real: la validación comparaba el total de ESTE pedido contra el
+    cupo COMPLETO, sin restar lo que el cliente ya tenía pendiente de pago.
+    Con cupo de $1.000, un pedido de $700 pasaba; otro pedido de $700 después
+    —individualmente también por debajo del cupo— también pasaba, dejando al
+    cliente con $1.400 comprometidos contra un cupo de $1.000.
+
+    BAL-NV-01 (320) y BAL-NV-02 (280) son productos distintos a propósito:
+    con la MISMA referencia y cantidad, el candado de duplicados de
+    `_pedido_duplicado` bloquea el segundo intento antes de llegar siquiera a
+    la validación de cupo, y no probaría lo que se quiere probar acá."""
+    backend = BackendMemoria()
+    cliente = Cliente(telefono="3009990099", chat_id="1", canal="telegram",
+                      tipo=TipoCliente.CREDITO, cupo_credito=350)
+    ctx = Contexto(config=config, backend=backend, cliente=cliente)
+
+    primero = confirmar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=1)]), ctx
+    )
+    texto_primero = primero[0] if isinstance(primero, tuple) else primero
+    assert "PED-" in texto_primero, "el primer pedido, solo, sí cabe en el cupo"
+
+    segundo = _registrar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-02", qty=1)]), ctx
+    )
+    assert isinstance(segundo, str), "el segundo se rechaza, no se registra"
+    assert "Cartera" in segundo
+    assert "comprometidos" in segundo
+
+    vivos = {"PENDIENTE_PAGO", "PAGO_EN_REVISION", "PAGADO", "FACTURADO"}
+    total_comprometido = sum(
+        p.total for p in backend.listar_pedidos("3009990099") if p.estado.value in vivos
+    )
+    assert total_comprometido <= cliente.cupo_credito, (
+        f"quedaron ${total_comprometido:,.0f} comprometidos contra un cupo de "
+        f"${cliente.cupo_credito:,.0f}"
+    )

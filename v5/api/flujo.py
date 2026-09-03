@@ -95,8 +95,9 @@ MENSAJE_BLOQUEADO_CARTERA = (
 )
 
 MENSAJE_CUPO_INSUFICIENTE = (
-    "Su cupo disponible ({cupo_credito:,.0f}) no alcanza para este pedido "
-    "({total_pedido:,.0f}). Comuníquese con Cartera al {cartera_telefono} "
+    "Su cupo disponible ({disponible:,.0f}) no alcanza para este pedido "
+    "({total_pedido:,.0f}). Ya tiene {comprometido:,.0f} comprometidos en "
+    "pedidos pendientes de pago. Comuníquese con Cartera al {cartera_telefono} "
     "para ampliar el cupo, o hagamos el pedido por un valor menor."
 )
 

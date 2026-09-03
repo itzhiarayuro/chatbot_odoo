@@ -232,22 +232,38 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
     pedido.flete = calcular_flete(pedido.subtotal, config, bodega)
 
     # Validación de cupo (solo crédito): el total final, ya con flete, no puede
-    # superar el cupo disponible del cliente. Contado no pasa por acá.
-    if ctx.cliente.tipo == TipoCliente.CREDITO and pedido.total > ctx.cliente.cupo_credito:
-        ctx.registro.emitir_de_cliente(
-            TipoEvento.PEDIDO_RECHAZADO_POR_CUPO,
-            ctx.cliente,
-            actor="sistema",
-            metadata={
-                "total_pedido": pedido.total,
-                "cupo_credito": ctx.cliente.cupo_credito,
-            },
+    # superar el cupo DISPONIBLE del cliente — cupo total menos lo que ya tiene
+    # comprometido en otros pedidos vivos. Contado no pasa por acá.
+    #
+    # Bug real: antes comparaba `pedido.total > cupo_credito` a secas, contra
+    # el cupo COMPLETO, sin restar los pedidos ya pendientes de pago. Un
+    # cliente con cupo de $5M podía registrar tres pedidos de $4M cada uno
+    # —cada uno individualmente por debajo del cupo— y quedar con $12M
+    # comprometidos. Reproducido y confirmado antes de este fix.
+    if ctx.cliente.tipo == TipoCliente.CREDITO:
+        comprometido = sum(
+            p.total for p in ctx.backend.listar_pedidos(ctx.telefono)
+            if p.estado in ESTADOS_QUE_RESERVAN
         )
-        return MENSAJE_CUPO_INSUFICIENTE.format(
-            cupo_credito=ctx.cliente.cupo_credito,
-            total_pedido=pedido.total,
-            cartera_telefono=config.cartera_telefono,
-        )
+        disponible = ctx.cliente.cupo_credito - comprometido
+        if pedido.total > disponible:
+            ctx.registro.emitir_de_cliente(
+                TipoEvento.PEDIDO_RECHAZADO_POR_CUPO,
+                ctx.cliente,
+                actor="sistema",
+                metadata={
+                    "total_pedido": pedido.total,
+                    "cupo_credito": ctx.cliente.cupo_credito,
+                    "comprometido": comprometido,
+                    "disponible": disponible,
+                },
+            )
+            return MENSAJE_CUPO_INSUFICIENTE.format(
+                disponible=max(0.0, disponible),
+                comprometido=comprometido,
+                total_pedido=pedido.total,
+                cartera_telefono=config.cartera_telefono,
+            )
 
     # Candado de confirmación (fallos reportados en pruebas: se registraba sin
     # que el cliente confirmara explícitamente, con la cantidad pedida
