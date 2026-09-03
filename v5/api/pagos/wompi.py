@@ -17,11 +17,24 @@ el checkout y la validación del webhook no se rechacen entre sí.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import logging
 from dataclasses import dataclass
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from ..config import Config
+
+log = logging.getLogger(__name__)
+
+
+# Campos que la firma de Wompi TIENE que cubrir para que el evento se acepte.
+# `transaction.id` es además el `evento_id` con el que se deduplica el abono.
+_PROPIEDADES_EXIGIDAS = frozenset({
+    "transaction.id",
+    "transaction.status",
+    "transaction.amount_in_cents",
+})
 
 
 def _sha256(texto: str) -> str:
@@ -124,6 +137,28 @@ def validar_evento(config: Config, cuerpo: dict) -> EventoWompi:
     checksum_recibido = str(firma.get("checksum") or "").lower()
     timestamp = cuerpo.get("timestamp")
 
+    # La lista de propiedades firmadas viene en el PROPIO cuerpo, así que quien
+    # lo controla elige qué queda cubierto por la firma. Sin esta comprobación,
+    # `properties: []` firmaba la cadena vacía y dejaba `reference` y
+    # `amount_in_cents` —los dos campos con los que se decide a qué pedido se
+    # le acredita cuánto— completamente libres. Se exige que el monto y el
+    # estado estén firmados; si no, el evento no vale.
+    faltantes = _PROPIEDADES_EXIGIDAS - set(propiedades)
+    if faltantes:
+        # Se registra la lista COMPLETA que llegó: si algún día Wompi cambia
+        # qué firma, este log dice exactamente qué ajustar en
+        # _PROPIEDADES_EXIGIDAS en vez de dejar los pagos cayéndose a ciegas.
+        log.error(
+            "Webhook de Wompi rechazado: la firma no cubre %s. properties recibidas: %s",
+            sorted(faltantes), propiedades,
+        )
+        return EventoWompi(
+            valido=False, aprobado=False,
+            referencia=str(transaccion.get("reference") or ""),
+            monto_centavos=int(transaccion.get("amount_in_cents") or 0),
+            transaccion_id=str(transaccion.get("id") or ""),
+        )
+
     valores = []
     for ruta in propiedades:
         # Wompi manda rutas tipo "transaction.id", "transaction.status".
@@ -135,7 +170,10 @@ def validar_evento(config: Config, cuerpo: dict) -> EventoWompi:
     cadena = "".join(valores) + str(timestamp) + config.wompi_events_secret
     checksum_calculado = _sha256(cadena)
 
-    valido = bool(checksum_recibido) and checksum_calculado == checksum_recibido
+    # Comparación en tiempo constante, igual que _verificar_token en main.py.
+    valido = bool(checksum_recibido) and hmac.compare_digest(
+        checksum_calculado, checksum_recibido
+    )
     estado = str(transaccion.get("status") or "")
 
     return EventoWompi(

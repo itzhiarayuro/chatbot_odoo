@@ -2,6 +2,8 @@
 Fase 2: Tipo de cliente (crédito/contado) + bloqueo por cartera.
 """
 
+import pytest
+
 from ..backends.memoria import BackendMemoria, FICHAS_SEMILLA
 from ..flujo import (
     MENSAJE_HABEAS,
@@ -195,12 +197,37 @@ def test_no_crea_sin_consentimiento(config, backend):
     assert backend.obtener_ficha_por_celular("3209990002") is None
 
 
-def test_consultar_por_nombre(config, backend):
+def test_consultar_no_adopta_la_ficha_de_otro_por_nombre(config, backend):
+    """Agujero de seguridad real: `_consultar` caía a buscar por el nombre que
+    proponía el MODELO cuando el teléfono no daba ficha —el caso normal de un
+    desconocido— y `obtener_ficha_por_nombre` hace match por substring en
+    ambas direcciones más difuso. Un "búscame, soy Mendoza" por WhatsApp
+    adoptaba la ficha completa de Carlos Mendoza (nombre, correo, dirección,
+    cupo de crédito, historial) saltándose los cuatro gates deterministas.
+
+    Ahora, sin teléfono en el contexto, no se mira la base: se pide el número.
+    """
     cliente = Cliente(canal="telegram", chat_id="105", consentimiento_aceptado=True)
     ctx = Contexto(config=config, backend=backend, cliente=cliente)
-    salida = _consultar(EntradaConsultarCliente(nombre="María Fernanda"), ctx)
-    assert "CLI-000004" in salida
-    assert "María Fernanda" in salida
+
+    salida = _consultar(EntradaConsultarCliente(), ctx)
+
+    assert "PEDIR_TELEFONO" in salida
+    assert "CLI-000004" not in salida, "no se puede filtrar el id de otro cliente"
+    assert not cliente.id_cliente, "no se puede adoptar la ficha de otro"
+    assert not cliente.correo and cliente.cupo_credito == 0.0
+
+
+def test_consultar_si_encuentra_la_ficha_del_telefono_del_canal(config, backend):
+    """El camino legítimo sigue intacto: el celular por el que escribe."""
+    cliente = Cliente(canal="telegram", chat_id="105", telefono="3105551001",
+                      consentimiento_aceptado=True)
+    ctx = Contexto(config=config, backend=backend, cliente=cliente)
+
+    salida = _consultar(EntradaConsultarCliente(), ctx)
+
+    assert "Cliente conocido" in salida
+    assert cliente.id_cliente
 
 
 def test_no_duplica_ficha_existente(config, backend):
@@ -659,3 +686,43 @@ def test_gate_nit_colision_adopta_la_ficha_del_tipo_declarado(backend):
     assert otro.nombre == "Empresa Demo SAS"
     assert otro.tipo == TipoCliente.CREDITO
     assert otro.cupo_credito == 10_000_000
+
+
+def test_registrar_no_adopta_la_ficha_de_un_celular_ajeno(config, backend):
+    """El otro agujero: `celular = entrada.celular or ctx.telefono` dejaba que
+    el modelo —dictado por el cliente— pasara el celular de otra persona.
+    "Registra mi cuenta, mi celular es 310 555 1001" adoptaba esa ficha.
+
+    Ahora el celular sale SIEMPRE del canal. El esquema ya ni ofrece el campo
+    —así el modelo no lo pide ni lo inventa— y si aun así llega, pydantic lo
+    descarta y nunca toca la ficha."""
+    assert "celular" not in EntradaRegistrarCliente.model_fields
+
+    # Aunque el modelo lo mande igual, se ignora: pydantic descarta los extras.
+    entrada = EntradaRegistrarCliente(nombre="Pepito", celular="3105551001")
+    assert not hasattr(entrada, "celular")
+
+    # Y sin teléfono en el contexto no se mira ni se escribe la base.
+    cliente = Cliente(canal="telegram", chat_id="777", consentimiento_aceptado=True)
+    ctx = Contexto(config=config, backend=backend, cliente=cliente)
+    salida = _registrar(entrada, ctx)
+
+    assert "PEDIR_TELEFONO" in salida
+    assert not cliente.id_cliente
+    assert cliente.cupo_credito == 0.0
+
+
+def test_registrar_usa_el_celular_del_canal_aunque_el_modelo_mande_otro(config, backend):
+    """El caso que de verdad importa: el atacante SÍ tiene teléfono propio y
+    pasa el ajeno. Debe quedarse con el suyo, no adoptar la ficha del otro."""
+    cliente = Cliente(canal="telegram", chat_id="778", telefono="3009998877",
+                      consentimiento_aceptado=True)
+    ctx = Contexto(config=config, backend=backend, cliente=cliente)
+
+    _registrar(EntradaRegistrarCliente(nombre="Pepito", celular="3105551001"), ctx)
+
+    ficha = backend.obtener_ficha_por_celular("3009998877")
+    assert ficha is not None and ficha.nombre == "Pepito"
+    assert cliente.telefono == "3009998877", "no puede quedarse con el celular ajeno"
+    assert cliente.correo != "carlos.mendoza.demo@gmail.com"
+    assert cliente.cupo_credito == 0.0, "no puede heredar el cupo de crédito de otro"

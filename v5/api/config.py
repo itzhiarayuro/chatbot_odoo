@@ -296,6 +296,11 @@ class Config:
     )
 
     # --- IA -------------------------------------------------------------------
+    # Zona horaria del NEGOCIO. Los eventos se guardan en UTC (modelos.ahora),
+    # pero el panel filtra por días calendario: sin esto, "hoy" en el panel
+    # arranca a las 7 p.m. de ayer hora Colombia, y toda venta entre las 7 p.m.
+    # y medianoche —el cierre del día— se contabiliza al día siguiente.
+    zona_horaria: str = field(default_factory=lambda: _txt("ZONA_HORARIA", "America/Bogota"))
     ia_temperatura: float = field(default_factory=lambda: _num("IA_TEMPERATURA", 0.6))
     ia_max_tokens: int = field(default_factory=lambda: int(_num("IA_MAX_TOKENS", 900)))
     ia_timeout_s: float = field(default_factory=lambda: _num("IA_TIMEOUT_S", 30))
@@ -356,6 +361,18 @@ class Config:
     # debería alcanzar para reescribir credenciales de pago.
     config_admin_token: str = field(
         default_factory=lambda: _txt("CONFIG_ADMIN_TOKEN", "")
+    )
+    # Token de SOLO LECTURA para /analitica/*, el que se le da a cada vendedor
+    # que abre el panel comercial. Tiene que ser distinto de
+    # config_admin_token: ese abre POST /admin/config/guardar, que reescribe
+    # wompi_integrity_secret, wompi_events_secret y las credenciales de Odoo.
+    # Dárselo a un vendedor —y encima guardarlo en localStorage de un origen
+    # aparte, donde cualquier XSS o dependencia comprometida lo alcanza— es
+    # entregar el control del cobro a cambio de ver métricas.
+    # Vacío = se acepta config_admin_token, solo para no romper despliegues
+    # existentes mientras se migra.
+    analitica_token: str = field(
+        default_factory=lambda: _txt("ANALITICA_TOKEN", "")
     )
     # Origen del panel comercial (React/Next, hosting aparte) para el que se
     # habilita CORS en /analitica/*. Vacío = CORS deshabilitado — /panel y

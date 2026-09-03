@@ -13,7 +13,7 @@ usuario haya conectado un correo real todavía.
 from __future__ import annotations
 
 import logging
-import random
+import secrets
 import smtplib
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
@@ -27,7 +27,13 @@ log = logging.getLogger(__name__)
 
 
 def generar_codigo() -> str:
-    return f"{random.randint(0, 999999):06d}"
+    """Código de 6 dígitos con el generador CRIPTOGRÁFICO, no con `random`.
+
+    `random` es un Mersenne Twister: observando suficientes salidas se puede
+    reconstruir su estado y predecir las siguientes. Este es el segundo factor
+    que autoriza despachar un pedido ya pagado — no puede salir de un PRNG
+    reproducible."""
+    return f"{secrets.randbelow(1_000_000):06d}"
 
 
 def _enviar_smtp(config: Config, destinatario: str, asunto: str, cuerpo: str,

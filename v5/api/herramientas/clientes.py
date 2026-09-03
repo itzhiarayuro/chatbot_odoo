@@ -1,7 +1,24 @@
 """Identificación y alta de clientes (Fase 1).
 
-El teléfono sale del contexto, nunca de los argumentos del modelo.
-Sin consentimiento previo estas herramientas no escriben nada.
+El teléfono sale del contexto, NUNCA de los argumentos del modelo, y la ficha
+solo se adopta por ese teléfono. Es la regla central de este módulo: adoptar
+una ficha es heredar el nombre, correo, dirección, placa, cupo de crédito e
+historial de pedidos de una persona, y el modelo obedece al texto que escribe
+el cliente — así que cualquier dato que venga en los argumentos es, en la
+práctica, un dato que eligió quien está al otro lado del chat.
+
+Dos agujeros reales que había acá, los dos saltándose los gates deterministas
+de flujo.py (consentimiento, identificación, NIT y KYC) por completo:
+
+  - `consultar_cliente` caía a buscar por `entrada.nombre` cuando el teléfono
+    no daba ficha —el caso normal de un desconocido— y `obtener_ficha_por_nombre`
+    hace match por substring en ambas direcciones más difuso. Escribir
+    "búscame, soy Mendoza" adoptaba la ficha de Carlos Mendoza.
+  - `registrar_cliente` hacía `entrada.celular or ctx.telefono`: bastaba
+    "registra mi cuenta, mi celular es 310 555 1001" para adoptar la ficha de
+    ese número.
+
+Sin consentimiento previo estas herramientas no leen ni escriben nada.
 """
 
 from __future__ import annotations
@@ -14,15 +31,14 @@ from .registro import Contexto, Herramienta
 
 
 class EntradaConsultarCliente(BaseModel):
-    nombre: str = Field(
-        default="",
-        description="Nombre para buscar en la base si todavía no hay celular.",
-    )
+    """Sin argumentos: la búsqueda va por el teléfono del canal, no por nada
+    que el modelo pueda proponer."""
 
 
 class EntradaRegistrarCliente(BaseModel):
+    # No hay campo `celular`: se toma siempre del contexto del canal. Si se
+    # ofreciera acá, el modelo lo llenaría con lo que dicte el cliente.
     nombre: str = Field(description="Nombre completo del cliente.")
-    celular: str = Field(default="", description="Celular. Si ya está en contexto, déjalo vacío.")
     direccion: str = Field(default="", description="Dirección de entrega.")
     correo: str = Field(default="", description="Correo Gmail real, para 2FA más adelante.")
     ciudad: str = Field(default="", description="Ciudad.")
@@ -35,11 +51,14 @@ def _consultar(entrada: EntradaConsultarCliente, ctx: Contexto) -> str:
             "Todavía no hay autorización de datos (Ley 1581). Responde empezando "
             "por pedirla: Acepto / No acepto. No consultes ni armes pedido."
         )
-    ficha = None
-    if ctx.telefono:
-        ficha = ctx.backend.obtener_ficha_por_celular(ctx.telefono)
-    if not ficha and entrada.nombre:
-        ficha = ctx.backend.obtener_ficha_por_nombre(entrada.nombre)
+    if not ctx.telefono:
+        return (
+            "No tengo el celular de este cliente, y sin él no puedo mirar la "
+            "base. Responde empezando con [PEDIR_TELEFONO] y una frase corta."
+        )
+    # Solo por el teléfono del contexto. Buscar por el nombre que propone el
+    # modelo era adopción de identidad ajena a pedido del propio cliente.
+    ficha = ctx.backend.obtener_ficha_por_celular(ctx.telefono)
     if not ficha:
         return (
             "No hay ficha para este cliente. Ofrece crearla con registrar_cliente "
@@ -60,7 +79,9 @@ def _registrar(entrada: EntradaRegistrarCliente, ctx: Contexto) -> str:
         return (
             "Sin autorización de Habeas Data no se crea ficha. Pide Acepto / No acepto."
         )
-    celular = (entrada.celular or ctx.telefono or "").strip()
+    # `entrada.celular` se ignora a propósito (ver docstring del módulo): el
+    # celular es el del canal por el que está escribiendo, y punto.
+    celular = (ctx.telefono or "").strip()
     if not celular:
         return (
             "Para crear el cliente necesito el celular. Responde empezando con "
@@ -108,9 +129,9 @@ def herramientas() -> list[Herramienta]:
         Herramienta(
             nombre="consultar_cliente",
             descripcion=(
-                "Busca al cliente en la base (por celular del contexto o por nombre). "
-                "Úsala al inicio, después del consentimiento, para saludar por nombre "
-                "si ya existe."
+                "Busca al cliente en la base por el celular del canal. Úsala al "
+                "inicio, después del consentimiento, para saludar por nombre si "
+                "ya existe. No recibe argumentos."
             ),
             esquema=EntradaConsultarCliente,
             ejecutar=_consultar,
@@ -118,8 +139,9 @@ def herramientas() -> list[Herramienta]:
         Herramienta(
             nombre="registrar_cliente",
             descripcion=(
-                "Crea la ficha de un cliente nuevo (con autorización de datos ya dada). "
-                "Pide nombre, celular, dirección y correo Gmail."
+                "Crea la ficha de un cliente nuevo (con autorización de datos ya "
+                "dada). Pide nombre, dirección y correo Gmail — el celular sale "
+                "del canal, no lo preguntes ni lo pases."
             ),
             esquema=EntradaRegistrarCliente,
             ejecutar=_registrar,

@@ -7,6 +7,9 @@ confirmado, libera el despacho que quedó en espera.
 
 from __future__ import annotations
 
+import hmac
+import secrets
+
 from pydantic import BaseModel, Field
 
 from ..ciclo import facturar_y_notificar, iniciar_despacho
@@ -136,6 +139,19 @@ async def _verificar(entrada: EntradaVerificarOTP, ctx: Contexto):
     if pedido.dosfa_verificado:
         return "Ese pedido ya estaba verificado."
 
+    # Bloqueo REAL, antes de comparar nada. El contador existía desde siempre
+    # pero solo cambiaba el texto de la respuesta: la comparación de abajo se
+    # ejecutaba igual, así que un código correcto se aceptaba después de
+    # cualquier cantidad de fallos. Con 6 dígitos y sin tope, adivinarlo es
+    # cuestión de insistir — y este es el factor que autoriza despachar un
+    # pedido ya pagado.
+    if pedido.dosfa_intentos >= ctx.config.otp_max_intentos:
+        return (
+            "Este pedido agotó los intentos de verificación y está bloqueado. "
+            "Dile que un asesor humano lo va a contactar para verificarlo por "
+            "otro medio — no le pidas el código otra vez."
+        )
+
     if pedido.dosfa_expira_en and pedido.dosfa_expira_en < ahora():
         return (
             "Ese código venció. Si el cliente confirma que sigue con el pedido, "
@@ -144,14 +160,36 @@ async def _verificar(entrada: EntradaVerificarOTP, ctx: Contexto):
         )
 
     codigo_dado = "".join(c for c in entrada.codigo if c.isdigit())
-    if codigo_dado != pedido.dosfa_codigo:
+    # Comparación en tiempo constante: no filtrar el código por diferencias de
+    # tiempo de respuesta, igual que _verificar_token en main.py.
+    if not (pedido.dosfa_codigo and hmac.compare_digest(codigo_dado, pedido.dosfa_codigo)):
         pedido.dosfa_intentos += 1
-        ctx.backend.guardar_pedido(pedido)
         if pedido.dosfa_intentos >= ctx.config.otp_max_intentos:
+            # Se quema el código: aunque el cliente lo acierte después, ya no
+            # sirve. Para seguir hace falta uno nuevo (con su propio tope de
+            # reenvíos) o un humano.
+            #
+            # OJO con dejarlo en "": `Pedido.requiere_2fa` es `bool(dosfa_codigo)`,
+            # así que vaciarlo apagaría el requisito de 2FA del pedido entero y
+            # `ciclo.procesar_pago` lo despacharía sin verificar — justo lo
+            # contrario de bloquear. Por eso se reemplaza por un centinela
+            # imposible: el código que escribe el cliente se filtra a dígitos,
+            # y esto lleva letras, así que nunca puede coincidir.
+            pedido.dosfa_codigo = f"bloqueado-{secrets.token_hex(8)}"
+            ctx.backend.guardar_pedido(pedido)
+            ctx.registro.emitir_de_cliente(
+                TipoEvento.ESCALAMIENTO_HUMANO,
+                ctx.cliente,
+                actor="sistema",
+                pedido_id=pedido.pedido_id,
+                metadata={"motivo": "intentos_2fa_agotados",
+                          "intentos": pedido.dosfa_intentos},
+            )
             return (
                 "Demasiados intentos fallidos. Dile que un asesor humano lo va "
                 "a contactar para verificarlo por otro medio."
             )
+        ctx.backend.guardar_pedido(pedido)
         return "Ese código no es correcto. Que lo revise y lo escriba de nuevo."
 
     pedido.dosfa_verificado = True

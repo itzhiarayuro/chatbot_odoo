@@ -330,3 +330,90 @@ def test_reenviar_codigo_agotado_avisa_al_vendedor(monkeypatch):
     assert "asesor humano" in texto.lower()
     assert len(mensajes) == 1
     assert mensajes[0].destino == "3009999999"
+
+
+# ---------------------------------------------------------------------------
+# Bloqueo real por intentos
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_agotar_intentos_bloquea_de_verdad(config):
+    """El contador `dosfa_intentos` existía desde siempre pero solo cambiaba el
+    TEXTO de la respuesta: la comparación se ejecutaba igual, así que un código
+    correcto se aceptaba después de cualquier número de fallos. Con 6 dígitos y
+    sin tope, adivinarlo era cuestión de insistir — y este es el factor que
+    autoriza despachar un pedido ya pagado."""
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    confirmar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+    pedido = backend.listar_pedidos()[0]
+    codigo_bueno = pedido.dosfa_codigo
+
+    for _ in range(config.otp_max_intentos):
+        await _verificar(EntradaVerificarOTP(codigo="000000"), ctx)
+
+    salida = await _verificar(EntradaVerificarOTP(codigo=codigo_bueno), ctx)
+    salida = salida[0] if isinstance(salida, tuple) else salida
+
+    assert not backend.obtener_pedido(pedido.pedido_id).dosfa_verificado, (
+        "el código correcto no puede aceptarse después de agotar los intentos"
+    )
+    assert "asesor humano" in salida
+
+
+@pytest.mark.asyncio
+async def test_el_codigo_se_quema_al_agotar_los_intentos(config):
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    confirmar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+    pedido = backend.listar_pedidos()[0]
+
+    for _ in range(config.otp_max_intentos):
+        await _verificar(EntradaVerificarOTP(codigo="000000"), ctx)
+
+    bloqueado = backend.obtener_pedido(pedido.pedido_id)
+    assert bloqueado.dosfa_codigo.startswith("bloqueado-")
+    # Crítico: `requiere_2fa` es `bool(dosfa_codigo)`. Si el código quemado se
+    # dejara vacío, el pedido dejaría de exigir 2FA y `procesar_pago` lo
+    # despacharía sin verificar — bloquear habría abierto la puerta.
+    assert bloqueado.requiere_2fa is True
+
+
+@pytest.mark.asyncio
+async def test_un_codigo_nuevo_devuelve_los_intentos(config):
+    """Bloquear no puede dejar al cliente legítimo sin salida: pedir un código
+    nuevo reinicia los intentos, y `otp_max_reenvios` acota el total."""
+    backend = _backend_con_producto()
+    ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
+    confirmar_pedido(
+        EntradaRegistrarPedido(items=[ItemPedido(default_code="X1", qty=1)]), ctx
+    )
+    pedido = backend.listar_pedidos()[0]
+
+    for _ in range(config.otp_max_intentos):
+        await _verificar(EntradaVerificarOTP(codigo="000000"), ctx)
+
+    _reenviar(EntradaReenviarOTP(), ctx)
+    pedido = backend.obtener_pedido(pedido.pedido_id)
+    assert pedido.dosfa_intentos == 0
+    assert len(pedido.dosfa_codigo) == 6
+
+    salida = await _verificar(EntradaVerificarOTP(codigo=pedido.dosfa_codigo), ctx)
+    assert backend.obtener_pedido(pedido.pedido_id).dosfa_verificado
+
+
+def test_el_codigo_no_sale_de_un_prng_reproducible():
+    """`random` es un Mersenne Twister: con suficientes salidas se reconstruye
+    su estado y se predicen las siguientes."""
+    import inspect
+
+    from ..seguridad import otp
+
+    fuente = inspect.getsource(otp.generar_codigo)
+    assert "secrets." in fuente
+    assert "random.randint" not in fuente

@@ -17,9 +17,12 @@ import hmac
 import logging
 import re
 import time
+import ipaddress
+import socket
 import unicodedata
 from urllib.parse import urlparse
-from datetime import datetime
+from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -133,9 +136,24 @@ async def _ciclo_de_vida(_app: FastAPI):
             "que se defina. Configúralo como variable de entorno."
         )
 
+    if _config.config_admin_token and not _config.analitica_token:
+        log.warning(
+            "ANALITICA_TOKEN no está configurado: /analitica/* está aceptando "
+            "CONFIG_ADMIN_TOKEN, que también reescribe las credenciales de pago "
+            "en /admin/config/guardar. Configúralo antes de darle el panel a un "
+            "vendedor."
+        )
+
     if _config.n8n_notificar_url:
-        _notificador = Notificador(_config.n8n_notificar_url)
+        _notificador = Notificador(
+            _config.n8n_notificar_url, token=_config.n8n_notificar_token
+        )
         log.info("Notificador apuntando a %s", _config.n8n_notificar_url)
+        if not _config.n8n_notificar_token:
+            log.warning(
+                "N8N_NOTIFICAR_TOKEN vacío: los mensajes al cliente (con su "
+                "teléfono y las facturas en PDF) salen sin autenticar."
+            )
     else:
         log.warning("N8N_NOTIFICAR_URL no configurada — los mensajes proactivos no saldrán")
 
@@ -152,6 +170,9 @@ async def _ciclo_de_vida(_app: FastAPI):
     # Flush final: no perder lo que quedó en el buffer al apagar.
     if _refresco_task:
         _refresco_task.cancel()
+    # Ni los eventos que todavía se estaban escribiendo (ver
+    # eventos/registro.py::drenar).
+    await obtener_registro_eventos().drenar()
     if _stock_pendiente:
         await _flush_stock(obtener_backend())
     if _notificador:
@@ -308,6 +329,28 @@ def _verificar_token_config(x_api_key: str | None) -> None:
     if not hmac.compare_digest(x_api_key or "", _config.config_admin_token):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Token inválido")
+
+
+def _verificar_token_analitica(x_api_key: str | None) -> None:
+    """Auth de /analitica/* — token de SOLO LECTURA (`ANALITICA_TOKEN`).
+
+    Es el token que termina en el navegador de cada vendedor que abre el panel
+    comercial, así que no puede ser el mismo que reescribe las credenciales de
+    pago (`CONFIG_ADMIN_TOKEN`, ver `_verificar_token_config`). Mientras no se
+    configure, se sigue aceptando el de admin para no dejar el panel afuera de
+    un despliegue ya montado — pero el arranque lo advierte."""
+    esperado = _config.analitica_token or _config.config_admin_token
+    if not esperado:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="ANALITICA_TOKEN no está configurado")
+    if hmac.compare_digest(x_api_key or "", esperado):
+        return
+    # Un despliegue a medio migrar puede seguir mandando el de admin.
+    if _config.analitica_token and _config.config_admin_token and hmac.compare_digest(
+        x_api_key or "", _config.config_admin_token
+    ):
+        return
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido")
 
 
 def _enmascarar(valor: str) -> str:
@@ -611,15 +654,14 @@ async def health():
 
 
 @app.post("/admin/reiniciar-conversaciones", tags=["sistema"])
-async def reiniciar_conversaciones(x_api_key: str | None = Header(default=None),
-                                   api_key: str | None = None):
+async def reiniciar_conversaciones(x_api_key: str | None = Header(default=None)):
     """Para arrancar una demo desde cero: borra clientes en curso,
     consentimientos, carritos, pedidos, envíos, perfiles y pagos parciales.
     NUNCA toca el catálogo (Stock_Real) ni la base de clientes con
     crédito/KYC (Clientes_Seguridad, Condiciones_Comerciales) — eso es dato
     de negocio, no estado de conversación. También limpia la memoria
     conversacional (RAM) del proceso."""
-    _verificar_token(x_api_key or api_key)
+    _verificar_token(x_api_key)
     backend = obtener_backend()
     borrados = await asyncio.to_thread(backend.reiniciar_conversaciones)
     _memoria._por_identidad.clear()
@@ -627,8 +669,7 @@ async def reiniciar_conversaciones(x_api_key: str | None = Header(default=None),
 
 
 @app.post("/admin/reinferir-vehiculo", tags=["sistema"])
-async def reinferir_vehiculo(x_api_key: str | None = Header(default=None),
-                             api_key: str | None = None):
+async def reinferir_vehiculo(x_api_key: str | None = Header(default=None)):
     """Recalcula modelo/año de TODO el catálogo ya guardado con la lista
     vigente de MODELOS_VEHICULO (api/inventario.py), sin esperar a que Odoo
     reenvíe cada referencia por /stock/sync.
@@ -641,7 +682,7 @@ async def reinferir_vehiculo(x_api_key: str | None = Header(default=None),
     puntual — que puede tardar. Esto lo corrige de una sola vez. No toca
     stock_real, precio, marca ni categoría — solo modelo/anio_desde/
     anio_hasta, y solo donde la inferencia cambia algo."""
-    _verificar_token(x_api_key or api_key)
+    _verificar_token(x_api_key)
     from .inventario import inferir_vehiculo
 
     backend = obtener_backend()
@@ -665,12 +706,11 @@ async def reinferir_vehiculo(x_api_key: str | None = Header(default=None),
 
 
 @app.get("/admin/fichas", tags=["sistema"])
-async def admin_fichas(x_api_key: str | None = Header(default=None),
-                       api_key: str | None = None):
+async def admin_fichas(x_api_key: str | None = Header(default=None)):
     """Diagnóstico de solo lectura: qué hay REALMENTE cargado en
     Clientes_Seguridad, tal como lo lee el bot (mismo parseo que usa para
     validar NIT/celular). No modifica nada."""
-    _verificar_token(x_api_key or api_key)
+    _verificar_token(x_api_key)
     backend = obtener_backend()
     fichas = await asyncio.to_thread(backend.listar_fichas)
     return {
@@ -688,14 +728,13 @@ async def admin_fichas(x_api_key: str | None = Header(default=None),
 
 
 @app.get("/admin/modelos-candidatos", tags=["sistema"])
-async def admin_modelos_candidatos(x_api_key: str | None = Header(default=None),
-                                    api_key: str | None = None):
+async def admin_modelos_candidatos(x_api_key: str | None = Header(default=None)):
     """Diagnóstico de solo lectura: tokens frecuentes en los nombres de
     producto que NO están en MODELOS_VEHICULO (api/inventario.py) — candidatos
     a modelos reales que el inferidor no está reconociendo, y por eso quedan
     con modelo="" y el filtro por vehículo los excluye siempre. No modifica
     nada."""
-    _verificar_token(x_api_key or api_key)
+    _verificar_token(x_api_key)
     from collections import Counter
     from .inventario import MODELOS_VEHICULO, inferir_modelo, _norm
 
@@ -729,14 +768,13 @@ async def admin_modelos_candidatos(x_api_key: str | None = Header(default=None),
 
 
 @app.get("/admin/inventario", tags=["sistema"])
-async def admin_inventario(q: str = "", x_api_key: str | None = Header(default=None),
-                           api_key: str | None = None):
+async def admin_inventario(q: str = "", x_api_key: str | None = Header(default=None)):
     """Diagnóstico de solo lectura: cuántos productos hay REALMENTE en el
     catálogo (el mismo que usa consultar_stock) y una muestra — o, si se pasa
     `q`, los productos cuyo nombre/referencia contienen ese texto (para
     confirmar si algo puntual está cargado y con qué datos exactos, sin
     pasar por el chat). No modifica nada."""
-    _verificar_token(x_api_key or api_key)
+    _verificar_token(x_api_key)
     backend = obtener_backend()
     productos = await asyncio.to_thread(backend.listar_productos)
     if q:
@@ -766,12 +804,16 @@ async def admin_inventario(q: str = "", x_api_key: str | None = Header(default=N
 
 @app.get("/admin/pedidos", tags=["sistema"])
 async def admin_pedidos(telefono: str = "",
-                        x_api_key: str | None = Header(default=None),
-                        api_key: str | None = None):
-    """Diagnóstico de solo lectura: pedidos y su estado de 2FA (código,
-    verificado, intentos), tal como los ve verificar_codigo_2fa. Filtra por
-    teléfono si se pasa. No modifica nada."""
-    _verificar_token(x_api_key or api_key)
+                        x_api_key: str | None = Header(default=None)):
+    """Diagnóstico de solo lectura: pedidos y su estado de 2FA. Filtra por
+    teléfono si se pasa. No modifica nada.
+
+    NO devuelve el código de 2FA. Lo hacía, en claro, detrás del `API_TOKEN`
+    que comparten n8n y el webhook de Odoo: cualquiera con ese token podía
+    completar el segundo factor de CUALQUIER pedido y liberar el despacho. Se
+    devuelve solo si hay código pendiente, y el teléfono va enmascarado — es
+    un endpoint de diagnóstico, no una exportación de la base de clientes."""
+    _verificar_token(x_api_key)
     backend = obtener_backend()
     pedidos = await asyncio.to_thread(backend.listar_pedidos, telefono or None)
     pedidos = sorted(pedidos, key=lambda p: p.creado_en, reverse=True)
@@ -780,10 +822,11 @@ async def admin_pedidos(telefono: str = "",
         "total": len(pedidos),
         "pedidos": [
             {
-                "pedido_id": p.pedido_id, "telefono": p.telefono,
+                "pedido_id": p.pedido_id, "telefono": _enmascarar(p.telefono),
                 "estado": p.estado.value, "total": p.total,
                 "creado_en": p.creado_en.isoformat() if p.creado_en else None,
-                "dosfa_codigo": p.dosfa_codigo, "dosfa_verificado": p.dosfa_verificado,
+                "tiene_codigo_2fa": bool(p.dosfa_codigo),
+                "dosfa_verificado": p.dosfa_verificado,
                 "dosfa_intentos": p.dosfa_intentos, "despachado": p.despachado,
             }
             for p in pedidos
@@ -852,12 +895,29 @@ async def chat(
     if telefono:
         cliente.telefono = telefono
 
+    # Habeas Data (Ley 1581): mientras el cliente no haya autorizado, no se
+    # guarda ni su teléfono ni lo que escribió. El gate de negocio ya frenaba
+    # la venta, pero estos dos eventos corren ANTES y el dato quedaba en el
+    # registro —y salía por /analitica/conversaciones con transcripción
+    # completa— incluso para quien RECHAZABA explícitamente. Se sigue contando
+    # la conversación (así el embudo no pierde a los que se caen en el
+    # consentimiento), solo que sin datos personales.
+    consentido = cliente.consentimiento_aceptado
+
     nueva_conversacion = _abrir_conversacion_si_hace_falta(cliente, _config)
     if nueva_conversacion:
-        registro.emitir_de_cliente(TipoEvento.CONVERSACION_INICIADA, cliente, actor="cliente")
+        registro.emitir_de_cliente(
+            TipoEvento.CONVERSACION_INICIADA, cliente, actor="cliente",
+            **({} if consentido else {"telefono": ""}),
+        )
     registro.emitir_de_cliente(
         TipoEvento.MENSAJE_RECIBIDO, cliente, actor="cliente",
-        metadata={"texto": recortar(body.texto), "tiene_imagen": bool(body.imagen_b64)},
+        metadata=(
+            {"texto": recortar(body.texto), "tiene_imagen": bool(body.imagen_b64)}
+            if consentido
+            else {"sin_consentimiento": True, "tiene_imagen": bool(body.imagen_b64)}
+        ),
+        **({} if consentido else {"telefono": ""}),
     )
 
     # Cada gate puede bloquear el turno (el agente de ventas no corre). Si
@@ -1254,6 +1314,33 @@ async def config_actual(x_api_key: str | None = Header(default=None)):
     }
 
 
+def _url_externa_segura(url: str) -> str:
+    """Valida que `url` apunte a un host público antes de que el servidor la
+    visite. Devuelve "" si está bien, o el motivo del rechazo.
+
+    `probar-odoo` hace una llamada XML-RPC a la URL que le pasen y devuelve el
+    error al llamante: es un SSRF con oráculo. Desde Cloud Run eso alcanza el
+    servidor de metadatos (169.254.169.254, credenciales de la cuenta de
+    servicio) y cualquier cosa en la red interna."""
+    partes = urlparse(url)
+    if partes.scheme not in ("http", "https"):
+        return "La URL debe empezar por http:// o https://"
+    host = (partes.hostname or "").strip()
+    if not host:
+        return "La URL no tiene host"
+    try:
+        infos = socket.getaddrinfo(host, partes.port or (443 if partes.scheme == "https" else 80))
+    except socket.gaierror:
+        return f"No se pudo resolver el host {host!r}"
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        # link-local incluye 169.254.169.254, el servidor de metadatos.
+        if (ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+            return f"La URL apunta a una dirección interna ({ip}); no se permite"
+    return ""
+
+
 @app.post("/admin/config/probar-odoo", tags=["sistema"])
 async def probar_odoo(body: EntradaProbarOdoo, x_api_key: str | None = Header(default=None)):
     """Prueba las credenciales de Odoo ANTES de guardarlas — si el plan del
@@ -1262,6 +1349,10 @@ async def probar_odoo(body: EntradaProbarOdoo, x_api_key: str | None = Header(de
     _verificar_token_config(x_api_key)
     if not all([body.odoo_url, body.odoo_db, body.odoo_usuario, body.odoo_password]):
         return {"ok": False, "detalle": "Faltan datos: URL, base de datos, usuario y contraseña."}
+
+    motivo = _url_externa_segura(body.odoo_url)
+    if motivo:
+        return {"ok": False, "detalle": motivo}
 
     def _probar() -> dict:
         import socket
@@ -1279,8 +1370,11 @@ async def probar_odoo(body: EntradaProbarOdoo, x_api_key: str | None = Header(de
                 "ok": True,
                 "detalle": f"Conectado — Odoo {version.get('server_version', '?')}.",
             }
-        except Exception as e:
-            return {"ok": False, "detalle": f"No se pudo conectar: {e}"}
+        except Exception:
+            # El detalle va al log, no a la respuesta: devolverlo convertía
+            # este endpoint en un oráculo para sondear la red interna.
+            log.warning("probar-odoo falló contra %s", body.odoo_url, exc_info=True)
+            return {"ok": False, "detalle": "No se pudo conectar con ese Odoo."}
         finally:
             socket.setdefaulttimeout(anterior)
 
@@ -1670,16 +1764,51 @@ async def stock_sync(
 # que usa un webhook de sincronización de stock.
 
 
-def _parsear_fecha(valor: str | None) -> datetime | None:
+def _zona_negocio() -> ZoneInfo:
+    """Zona horaria del comercio, con caída a UTC-5 si el sistema no trae la
+    base de datos de zonas (imagen mínima sin tzdata)."""
+    try:
+        return ZoneInfo(_config.zona_horaria)
+    except Exception:  # ZoneInfoNotFoundError y afines
+        log.warning("Zona horaria %r no disponible; usando UTC-5", _config.zona_horaria)
+        return timezone(timedelta(hours=-5))
+
+
+def _parsear_fecha(valor: str | None, *, fin_de_dia: bool = False) -> datetime | None:
+    """Convierte un parámetro de fecha del panel en un instante UTC comparable.
+
+    Dos bugs reales que resuelve, los dos del `<input type="date">` del panel,
+    que manda "2026-09-02" pelado:
+
+    1. `datetime.fromisoformat("2026-09-02")` devuelve un datetime NAIVE, y
+       todos los eventos se guardan con `datetime.now(timezone.utc)` (aware).
+       Compararlos lanza TypeError, que el handler global convertía en 500: el
+       vendedor tocaba "Desde" y se le caía el dashboard entero.
+    2. Una fecha pelada se interpretaba como medianoche UTC. En Colombia
+       (UTC-5) eso es las 7 p.m. del día ANTERIOR, así que el cierre de la
+       jornada comercial se contaba en el día equivocado. Y `hasta` quedaba en
+       la medianoche del ARRANQUE del día, así que "Desde hoy / Hasta hoy"
+       devolvía cero.
+
+    Una fecha sin hora se ancla en la zona del negocio: al inicio del día para
+    `desde`, al final del día para `hasta` (`fin_de_dia=True`).
+    """
     if not valor:
         return None
     try:
-        return datetime.fromisoformat(valor)
+        fecha = datetime.fromisoformat(valor)
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Fecha inválida: {valor!r} (usa ISO 8601, ej. 2026-09-01T00:00:00)",
         )
+
+    solo_fecha = len(valor.strip()) == 10  # "YYYY-MM-DD", sin componente de hora
+    if fecha.tzinfo is None:
+        if solo_fecha and fin_de_dia:
+            fecha = fecha.replace(hour=23, minute=59, second=59, microsecond=999999)
+        fecha = fecha.replace(tzinfo=_zona_negocio())
+    return fecha.astimezone(timezone.utc)
 
 
 @app.get("/analitica/embudo", tags=["analítica"])
@@ -1687,9 +1816,9 @@ async def analitica_embudo(
     desde: str | None = None, hasta: str | None = None,
     x_api_key: str | None = Header(default=None),
 ):
-    _verificar_token_config(x_api_key)
+    _verificar_token_analitica(x_api_key)
     almacen = obtener_registro_eventos().almacen
-    return calcular_embudo(almacen, _parsear_fecha(desde), _parsear_fecha(hasta))
+    return calcular_embudo(almacen, _parsear_fecha(desde), _parsear_fecha(hasta, fin_de_dia=True))
 
 
 @app.get("/analitica/atribucion", tags=["analítica"])
@@ -1697,9 +1826,9 @@ async def analitica_atribucion(
     desde: str | None = None, hasta: str | None = None,
     x_api_key: str | None = Header(default=None),
 ):
-    _verificar_token_config(x_api_key)
+    _verificar_token_analitica(x_api_key)
     almacen = obtener_registro_eventos().almacen
-    return calcular_atribucion_agregada(almacen, _parsear_fecha(desde), _parsear_fecha(hasta))
+    return calcular_atribucion_agregada(almacen, _parsear_fecha(desde), _parsear_fecha(hasta, fin_de_dia=True))
 
 
 @app.get("/analitica/cross-sell", tags=["analítica"])
@@ -1707,9 +1836,9 @@ async def analitica_cross_sell(
     desde: str | None = None, hasta: str | None = None,
     x_api_key: str | None = Header(default=None),
 ):
-    _verificar_token_config(x_api_key)
+    _verificar_token_analitica(x_api_key)
     almacen = obtener_registro_eventos().almacen
-    return calcular_cross_sell(almacen, _parsear_fecha(desde), _parsear_fecha(hasta))
+    return calcular_cross_sell(almacen, _parsear_fecha(desde), _parsear_fecha(hasta, fin_de_dia=True))
 
 
 @app.get("/analitica/serie-diaria", tags=["analítica"])
@@ -1717,9 +1846,9 @@ async def analitica_serie_diaria(
     desde: str | None = None, hasta: str | None = None,
     x_api_key: str | None = Header(default=None),
 ):
-    _verificar_token_config(x_api_key)
+    _verificar_token_analitica(x_api_key)
     almacen = obtener_registro_eventos().almacen
-    return calcular_serie_diaria(almacen, _parsear_fecha(desde), _parsear_fecha(hasta))
+    return calcular_serie_diaria(almacen, _parsear_fecha(desde), _parsear_fecha(hasta, fin_de_dia=True))
 
 
 @app.get("/analitica/conversaciones", tags=["analítica"])
@@ -1727,9 +1856,9 @@ async def analitica_conversaciones(
     desde: str | None = None, hasta: str | None = None, limite: int = 200,
     x_api_key: str | None = Header(default=None),
 ):
-    _verificar_token_config(x_api_key)
+    _verificar_token_analitica(x_api_key)
     almacen = obtener_registro_eventos().almacen
-    return listar_conversaciones(almacen, _parsear_fecha(desde), _parsear_fecha(hasta), limite)
+    return listar_conversaciones(almacen, _parsear_fecha(desde), _parsear_fecha(hasta, fin_de_dia=True), limite)
 
 
 @app.get("/analitica/conversaciones/{conversacion_id}", tags=["analítica"])
@@ -1737,7 +1866,7 @@ async def analitica_conversacion_detalle(
     conversacion_id: str,
     x_api_key: str | None = Header(default=None),
 ):
-    _verificar_token_config(x_api_key)
+    _verificar_token_analitica(x_api_key)
     almacen = obtener_registro_eventos().almacen
     detalle = detalle_conversacion(almacen, conversacion_id)
     if not detalle:
@@ -1751,7 +1880,7 @@ async def analitica_cliente_detalle(
     cliente_id: str,
     x_api_key: str | None = Header(default=None),
 ):
-    _verificar_token_config(x_api_key)
+    _verificar_token_analitica(x_api_key)
     detalle = detalle_cliente(obtener_backend(), cliente_id)
     if not detalle:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,

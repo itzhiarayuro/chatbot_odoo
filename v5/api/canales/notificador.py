@@ -52,8 +52,14 @@ class Notificador:
     cuando el proceso termine (o usa como context manager).
     """
 
-    def __init__(self, webhook_url: str, timeout: float = 10.0):
+    def __init__(self, webhook_url: str, timeout: float = 10.0, token: str = ""):
         self._url = webhook_url
+        # N8N_NOTIFICAR_TOKEN existía en Config desde hace rato y NADIE lo
+        # usaba: el POST salía sin autenticar. Y el payload lleva el teléfono
+        # del cliente y `archivo_b64` con comprobantes y facturas en PDF —
+        # cualquiera que dé con la URL del webhook puede mandarle mensajes al
+        # cliente en nombre del comercio, o leer lo que se le manda.
+        self._cabeceras = {"x-api-key": token} if token else {}
         self._cliente = httpx.AsyncClient(timeout=timeout)
 
     async def enviar(self, msg: Mensaje) -> bool:
@@ -61,7 +67,9 @@ class Notificador:
         carga = ajustar_para_canal(msg)
         for intento in range(1, _REINTENTOS + 2):
             try:
-                resp = await self._cliente.post(self._url, json=carga)
+                resp = await self._cliente.post(
+                    self._url, json=carga, headers=self._cabeceras
+                )
                 if resp.status_code < 400:
                     return True
                 log.warning(

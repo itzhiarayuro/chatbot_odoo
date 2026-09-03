@@ -34,6 +34,43 @@ TOPE_TEXTO = 500
 class RegistroEventos:
     def __init__(self, almacen: AlmacenEventos) -> None:
         self.almacen = almacen
+        # Referencias fuertes a las escrituras en vuelo. `loop.create_task`
+        # solo guarda una referencia DÉBIL: sin esto, el recolector de basura
+        # puede llevarse la tarea antes de que termine y el evento se pierde en
+        # silencio. Es el motivo por el que test_eventos.py fallaba de forma
+        # intermitente (~1 de cada 5 corridas completas), y en producción
+        # significa huecos sin explicación en el embudo y en la atribución de
+        # ventas del panel.
+        self._en_vuelo: set[asyncio.Task] = set()
+
+    async def drenar(self, timeout: float = 5.0) -> None:
+        """Espera a que terminen las escrituras en vuelo.
+
+        Se llama al apagar el proceso: si no, las que quedaron pendientes se
+        van con él y esos eventos no llegan nunca al almacén.
+
+        Dos precauciones que no son opcionales:
+        - Solo se esperan tareas de ESTE loop. El registro es un singleton de
+          proceso, así que puede arrastrar tareas de un loop anterior (cada
+          `TestClient` levanta el suyo); esperar una tarea de otro loop cuelga
+          para siempre.
+        - Con `timeout`: apagar el proceso no puede quedar bloqueado por un
+          almacén que no responde. Un evento perdido es malo; un despliegue
+          que no termina de apagarse es peor.
+        """
+        loop = asyncio.get_running_loop()
+        pendientes = {
+            t for t in tuple(self._en_vuelo)
+            if not t.done() and t.get_loop() is loop
+        }
+        if not pendientes:
+            return
+        _, sin_terminar = await asyncio.wait(pendientes, timeout=timeout)
+        if sin_terminar:
+            log.warning(
+                "%d evento(s) no alcanzaron a escribirse antes de apagar",
+                len(sin_terminar),
+            )
 
     @property
     def nombre(self) -> str:
@@ -95,7 +132,9 @@ class RegistroEventos:
             # Sin loop: tests, demo local, scripts. Se escribe en el acto.
             self._registrar_seguro(evento)
             return
-        loop.create_task(self._registrar_en_hilo(evento))
+        tarea = loop.create_task(self._registrar_en_hilo(evento))
+        self._en_vuelo.add(tarea)
+        tarea.add_done_callback(self._en_vuelo.discard)
 
     async def _registrar_en_hilo(self, evento: Evento) -> None:
         await asyncio.to_thread(self._registrar_seguro, evento)
