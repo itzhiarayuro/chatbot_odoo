@@ -80,25 +80,32 @@ info "==> Revisión activa"
 gcloud run services describe "$SERVICIO" --region "$REGION" \
   --format='value(status.latestReadyRevisionName)'
 
-# N8N_NOTIFICAR_URL tiene que apuntar al flujo "02 — Enviar mensaje"
-# (.../webhook/enviar-mensaje-v5): es el único que sabe mandar archivo_b64
-# como documento. Apuntada a otro flujo, los textos salen y los PDFs no — el
-# cliente recibe "ya le envié el comprobante" y nunca le llega nada.
+# N8N_NOTIFICAR_URL tiene que terminar en un flujo capaz de mandar
+# `archivo_b64` como documento; si no, los textos salen y los PDFs no, y el
+# cliente recibe "ya le envié el comprobante" sin que le llegue nada.
+#
+# Hay DOS entradas válidas, y conviene no confundirlas:
+#   - enviar-mensaje-v5 -> flujo "02 — Enviar mensaje", el switch
+#     Telegram/WhatsApp que de verdad entrega el documento.
+#   - notificar-v5      -> flujo "04 — Notificador proactivo", que reempaqueta
+#     el mensaje tal cual (archivo_b64 incluido) y se lo pasa al 02. Es un
+#     proxy delante del 02, así que también sirve.
 info "==> N8N_NOTIFICAR_URL"
 NOTIFICAR="$(gcloud run services describe "$SERVICIO" --region "$REGION" \
   --format='value(spec.template.spec.containers[0].env)' \
-  | tr ';' '\n' | grep -i 'N8N_NOTIFICAR_URL' || true)"
+  | tr ';,' '\n\n' | grep -i 'N8N_NOTIFICAR_URL' || true)"
 
 if [[ -z "$NOTIFICAR" ]]; then
   rojo "N8N_NOTIFICAR_URL NO está configurada: los comprobantes y links de pago no van a salir."
 elif [[ "$NOTIFICAR" == *"enviar-mensaje-v5"* ]]; then
-  verde "OK — apunta al flujo 02 (enviar-mensaje-v5): $NOTIFICAR"
+  verde "OK — entra directo al flujo 02: $NOTIFICAR"
+elif [[ "$NOTIFICAR" == *"notificar-v5"* ]]; then
+  verde "OK — entra por el flujo 04, que reenvía al 02: $NOTIFICAR"
+  echo "     (si los PDFs no llegan, revisa en n8n que el nodo 'Llamar flujo 02'"
+  echo "      del flujo 04 apunte al MISMO tenant de n8n que este webhook)"
 else
-  rojo "APUNTA AL FLUJO EQUIVOCADO: $NOTIFICAR"
-  rojo "Debe terminar en /webhook/enviar-mensaje-v5 (flujo '02 — Enviar mensaje')."
-  rojo "Corrígelo con:"
-  echo "  gcloud run services update $SERVICIO --region $REGION \\"
-  echo "    --update-env-vars N8N_NOTIFICAR_URL=https://TU-N8N/webhook/enviar-mensaje-v5"
+  rojo "URL desconocida: $NOTIFICAR"
+  rojo "Debe terminar en /webhook/enviar-mensaje-v5 (flujo 02) o /webhook/notificar-v5 (flujo 04)."
 fi
 
 info "==> Listo. Prueba el cierre de pedido de punta a punta desde el chat real:"

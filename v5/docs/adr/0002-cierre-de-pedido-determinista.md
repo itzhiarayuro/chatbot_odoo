@@ -86,8 +86,9 @@ mandaron; si no cuadra, emite `ESCALAMIENTO_HUMANO` con motivo
 `entrega_fallida_n8n` y, si lo que se perdió era el comprobante, **le dice la
 verdad al cliente** en vez de afirmar que ya lo tiene.
 
-Requisito operativo asociado: `N8N_NOTIFICAR_URL` debe apuntar al flujo
-`02 — Enviar mensaje`, que es el que entrega PDFs (ver `DESPLIEGUE.md`).
+Requisito operativo asociado: `N8N_NOTIFICAR_URL` debe terminar en un flujo
+que entregue PDFs — el `02 — Enviar mensaje` directo, o el `04 — Notificador
+proactivo`, que reenvía al 02 (es el que usa producción). Ver `DESPLIEGUE.md`.
 
 ## Consecuencias
 

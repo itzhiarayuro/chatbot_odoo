@@ -496,12 +496,23 @@ Telegram/WhatsApp por encima (ver `README.md`, sección "Flujos n8n").
 ### `N8N_NOTIFICAR_URL` tiene que apuntar al flujo que entrega PDFs
 
 Es la variable por la que salen los mensajes que la API genera sola: el
-comprobante del pedido, el link de pago y la factura. **Debe apuntar al webhook
-del flujo `02 — Enviar mensaje` (`.../webhook/enviar-mensaje-v5`)**, que es el
-que hace el switch Telegram/WhatsApp y sabe mandar `archivo_b64` como
-documento. Apuntada a cualquier otro flujo, los mensajes de texto pueden salir
-y los PDFs no — el cliente recibe "ya le envié el comprobante" y nunca le
-llega nada.
+comprobante del pedido, el link de pago y la factura. Tiene que terminar en un
+flujo capaz de mandar `archivo_b64` como documento. Hay **dos entradas
+válidas**:
+
+| Ruta | Flujo | Qué hace |
+|---|---|---|
+| `/webhook/enviar-mensaje-v5` | `02 — Enviar mensaje` | El switch Telegram/WhatsApp que de verdad entrega el documento. |
+| `/webhook/notificar-v5` | `04 — Notificador proactivo` | Reempaqueta el mensaje tal cual (`archivo_b64` incluido) y se lo pasa al flujo 02. Proxy delante del 02, también sirve. |
+
+Producción usa hoy la segunda (`notificar-v5`). Si se usa esa, hay un detalle
+que sí hay que revisar en n8n: el nodo `Llamar flujo 02` del flujo 04 lleva la
+URL del 02 **escrita a mano**, así que tiene que apuntar al mismo tenant de
+n8n donde vive el webhook — si el flujo 04 se importó desde otro tenant, esa
+URL queda apuntando al viejo y los PDFs se pierden en ese salto.
+
+Apuntada a cualquier otro flujo, los mensajes de texto pueden salir y los PDFs
+no — el cliente recibe "ya le envié el comprobante" y nunca le llega nada.
 
 Verificación rápida tras desplegar:
 
