@@ -127,6 +127,14 @@ class Config:
     google_cloud_project: str = field(
         default_factory=lambda: _txt("GOOGLE_CLOUD_PROJECT", "")
     )
+    # Vigilante (Fase 1 — solo detección): "apagado" no lee ni escribe nada.
+    # "observa" corre las reglas y guarda incidentes, sin ejecutar ninguna
+    # acción — la Capa 2 de remediación no existe todavía. NUNCA "auto" por
+    # defecto: activar reintentos automáticos con umbrales sin calibrar
+    # contra tráfico real genera una tormenta de reintentos, no la resuelve.
+    vigilante_modo: str = field(
+        default_factory=lambda: _txt("VIGILANTE_MODO", "apagado").lower()
+    )
     # Cuánto silencio corta una conversación y abre otra. Es para agrupar los
     # eventos de una misma gestión comercial — nada que ver con la ventana de
     # 24 h de WhatsApp (`whatsapp_ventana_horas`), que es una regla de Meta.
