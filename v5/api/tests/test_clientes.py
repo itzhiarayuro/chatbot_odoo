@@ -53,6 +53,7 @@ def test_semilla_tiene_cinco_y_mix_credito():
 def test_interpretar_consentimiento():
     assert interpretar_consentimiento("Acepto") is True
     assert interpretar_consentimiento("sí") is True
+    assert interpretar_consentimiento("si") is True
     assert interpretar_consentimiento("autorizo") is True
     assert interpretar_consentimiento("No acepto") is False
     assert interpretar_consentimiento("no") is False
@@ -99,6 +100,16 @@ def test_sin_consentimiento_no_avanza(backend):
     assert "1581" in r.texto or "Acepto" in r.texto
     assert r.texto == MENSAJE_HABEAS
     assert not cliente.consentimiento_aceptado
+
+
+def test_si_acepta_tratamiento_datos(backend):
+    cliente = Cliente(canal="telegram", chat_id="99-si")
+
+    gate_consentimiento(backend, cliente, "hola")
+    r = gate_consentimiento(backend, cliente, "si")
+
+    assert not r.bloquear
+    assert cliente.consentimiento_aceptado is True
 
 
 def test_rechazo_cierra(backend):

@@ -47,7 +47,8 @@ if [[ "${1:-}" != "--verificar" ]]; then
   }
 
   info "==> Build de la imagen desde ${RAIZ}/api"
-  gcloud builds submit --tag "$IMAGEN" "${RAIZ}/api"
+  gcloud builds submit --tag "$IMAGEN" \
+    --ignore-file="${RAIZ}/api/.gcloudignore" "${RAIZ}/api"
 
   info "==> Deploy a Cloud Run"
   # --max-instances 1 es obligatorio mientras el almacén sea Google Sheets:

@@ -676,7 +676,33 @@ MENSAJE_KYC_FALLIDO = (
     "asesor humano que lo verifica por otro medio. Un momento."
 )
 
+# Saludo tras validar identidad. "Su identidad fue validada correctamente"
+# es lenguaje de sistema, no de mostrador: el cliente acaba de pasar un
+# control de seguridad y lo que sigue debe sonar a que lo atiende alguien.
+# Se personaliza con el PRIMER nombre de la ficha (que ya tenemos: es el
+# cliente que se acaba de identificar), y se presenta el asesor.
 MENSAJE_KYC_OK = "Gracias. Su identidad fue validada correctamente. ¿En qué le puedo ayudar?"
+
+
+def _primer_nombre(nombre: str) -> str:
+    """Primer nombre de pila, capitalizado. La ficha trae el nombre completo
+    o la razón social; tratear al cliente por el nombre entero suena a
+    formulario ("Hola JUAN CARLOS PEREZ GOMEZ")."""
+    partes = [p for p in str(nombre or "").strip().split() if p]
+    return partes[0].capitalize() if partes else ""
+
+
+def saludo_identificado(cliente: Cliente, config: "Config | None" = None) -> str:
+    """Saludo tras pasar el control de identidad.
+
+    Sin nombre en la ficha no se inventa uno ni se deja un hueco: se saluda
+    igual, sin el nombre. El nombre del asesor sale de `ia/persona.py`, para
+    que el saludo y la personalidad no se contradigan."""
+    from .ia.persona import NOMBRE_ASESOR
+
+    nombre = _primer_nombre(getattr(cliente, "nombre", ""))
+    encabezado = f"Hola {nombre}, es un gusto atenderle." if nombre else "Hola, es un gusto atenderle."
+    return f"{encabezado} Soy {NOMBRE_ASESOR}. ¿Qué productos busca hoy?"
 
 
 def _desadoptar_ficha(cliente: Cliente) -> Cliente:
@@ -772,7 +798,7 @@ def gate_kyc(backend: Backend, cliente: Cliente, texto_usuario: str) -> Resultad
         # del cliente al mensaje anterior a la pregunta de seguridad, si la
         # había, se pierde — pero es preferible a filtrar la respuesta de
         # seguridad al modelo de lenguaje.
-        return ResultadoGate(bloquear=True, texto=MENSAJE_KYC_OK, cliente=cliente)
+        return ResultadoGate(bloquear=True, texto=saludo_identificado(cliente), cliente=cliente)
 
     cliente.kyc_intentos += 1
     if cliente.kyc_intentos >= _MAX_INTENTOS_KYC:
@@ -834,3 +860,46 @@ def identificar(backend: Backend, cliente: Cliente) -> Cliente:
         cons.id_cliente = cliente.id_cliente
         backend.guardar_consentimiento(cons)
     return cliente
+
+
+# ---------------------------------------------------------------------------
+# Typos de repuesto conocidos
+# ---------------------------------------------------------------------------
+#
+# Reportado en producción: a "quiero una correo para un aveo" el bot buscó
+# "cuerpo" (otra palabra real, ninguna relación con lo pedido) — el LLM no
+# reparó que "correo" era un typo de "correa". La búsqueda en sí funcionó
+# bien sobre la palabra que le pasaron; el error fue de interpretación,
+# aguas arriba del catálogo. No es un corrector ortográfico general: es una
+# lista curada y acotada de casos reales que ya mordieron en producción.
+#
+# Solo se corrige cuando un DETERMINANTE FEMENINO precede la palabra ("una
+# correo", "la correo", "esa correo"): nadie dice "la correo" o "una correo"
+# para referirse al email real — "el correo", "un correo", "mi correo" son
+# los tres masculinos. Ese desajuste de concordancia de género ES la señal
+# de que es un typo de "correa", no una mención real de correo electrónico:
+# "mándame el comprobante a mi correo" nunca dispara esto, porque "mi" no
+# está en la lista de determinantes femeninos.
+_TYPOS_REPUESTO = {"correo": "correa"}
+_DETERMINANTES_FEMENINOS = (
+    "una", "la", "las", "esa", "esas", "otra", "otras", "nueva", "misma",
+)
+
+
+def corregir_typos_repuesto(texto: str) -> str:
+    """Corrige typos de repuesto conocidos en el texto que ve el LLM.
+
+    No se aplica a lo que queda en el registro de eventos — `main.py` guarda
+    el texto CRUDO del cliente para auditoría; esto solo corrige la copia
+    que se le pasa al modelo (y a la memoria conversacional, para que el
+    contexto de turnos futuros también lea "correa")."""
+    if not texto:
+        return texto
+    resultado = texto
+    for malo, bueno in _TYPOS_REPUESTO.items():
+        patron = re.compile(
+            rf"\b({'|'.join(_DETERMINANTES_FEMENINOS)})\s+{malo}\b",
+            re.IGNORECASE,
+        )
+        resultado = patron.sub(lambda m: f"{m.group(1)} {bueno}", resultado)
+    return resultado

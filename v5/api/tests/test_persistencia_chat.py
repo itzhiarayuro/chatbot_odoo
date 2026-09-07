@@ -37,6 +37,24 @@ def test_consentimiento_persiste_entre_turnos():
     assert cliente.consentimiento_aceptado is True
 
 
+def test_consentimiento_acepta_si_sin_tilde_entre_turnos():
+    client, backend = _cliente_de_prueba()
+    body = {"canal": "telegram", "chat_id": "turno-si", "telefono": "3000000222"}
+
+    r1 = client.post("/chat", json={**body, "texto": "hola"})
+    assert r1.status_code == 200
+    assert "Acepto" in r1.json()["respuesta"]
+
+    r2 = client.post("/chat", json={**body, "texto": "si"})
+    assert r2.status_code == 200
+    assert "política de protección de datos" not in r2.json()["respuesta"]
+    assert "Autoriza el tratamiento" not in r2.json()["respuesta"]
+
+    cliente = backend.obtener_cliente_por_telefono("3000000222")
+    assert cliente is not None
+    assert cliente.consentimiento_aceptado is True
+
+
 def test_identificacion_persiste_y_no_repite_pregunta():
     """El bot pide un solo dato (cédula/NIT) y nunca pregunta ni anuncia
     crédito/contado — eso se resuelve internamente contra la ficha."""

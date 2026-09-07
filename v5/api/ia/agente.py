@@ -17,6 +17,7 @@ Dos decisiones de diseño que arreglan lo que rompió al bot v2:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -26,6 +27,8 @@ from pydantic import ValidationError
 
 from ..config import Config, obtener_config
 from ..herramientas.registro import Herramienta
+from ..herramientas.catalogo import _consultar_stock
+from .consultas import resolver_consulta_catalogo
 from .rotador import Rotador, TodosLosProveedoresFallaron
 from .persona import frase_de_emergencia
 
@@ -164,6 +167,27 @@ class Agente:
     async def responder(self, identidad: str, texto_usuario: str,
                         sistema: str, contexto) -> ResultadoAgente:
         resultado = ResultadoAgente()
+
+        stock = self.herramientas.get("consultar_stock")
+        if stock and stock.ejecutar is _consultar_stock:
+            try:
+                entrada = await asyncio.to_thread(
+                    resolver_consulta_catalogo, texto_usuario,
+                    self.memoria.leer(identidad), contexto.backend,
+                )
+                if entrada is not None:
+                    resultado.texto = await asyncio.to_thread(
+                        _consultar_stock, entrada, contexto, para_cliente=True,
+                    )
+            except Exception:
+                # Como en _ejecutar: un fallo de lectura del catálogo no
+                # puede convertir todo el turno en HTTP 500.
+                log.warning("No se pudo resolver la consulta directa de catálogo", exc_info=True)
+            if resultado.texto:
+                resultado.herramientas_usadas.append("consultar_stock")
+                self.memoria.agregar(identidad, "user", texto_usuario)
+                self.memoria.agregar(identidad, "assistant", resultado.texto)
+                return resultado
 
         aperturas = self.memoria.aperturas_recientes(identidad)
         if aperturas:

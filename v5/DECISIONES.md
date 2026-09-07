@@ -80,8 +80,23 @@ devuelve el error al modelo.
 
 ## Búsqueda — `herramientas/catalogo.py`
 
-Coincidencia difusa con `SequenceMatcher` + puntuación por tokens sobre nombre y
-referencia. Umbral 0.34, máximo 5 resultados.
+La lógica de búsqueda está en Python y usa RapidFuzz (`Indel`) para comparar
+texto. Primero se aplican los filtros de vehículo; una referencia o un nombre
+completo coincidente tiene prioridad sobre la búsqueda difusa. Si hay varias
+referencias con ese mismo nombre se conservan como opciones de proveedor.
+
+Para consultas descriptivas se consideran el tipo de pieza y sus complementos:
+si hay coincidencias que cubren todos los términos (incluidos sus sinónimos),
+no se ofrecen coincidencias parciales como un bocel de bomper para un estribo.
+Entre resultados de igual relevancia se muestran nombres distintos antes de
+repetir proveedores del mismo producto. Umbral difuso 0.34, máximo 5 resultados.
+
+Las respuestas inequívocas al modelo pendiente (como «atos» o «k 2.7») y las
+selecciones por nombre exacto ejecutan la consulta directamente. Los casos con
+cantidades, negaciones o varias piezas continúan por el agente conversacional.
+No se ha añadido un índice de embeddings: la recuperación semántica puede
+complementar las descripciones libres, pero debe mantener estos filtros y leer
+precio y disponibilidad del backend actual.
 
 `comprometido()` calcula lo ya reservado en pedidos activos.
 `productos_disponibles()` = `stock_real` − comprometido. Nunca se guarda en la

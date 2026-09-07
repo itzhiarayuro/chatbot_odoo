@@ -393,11 +393,18 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         # (ver `_confirmacion_natural` en main.py), así que la pregunta no
         # tiene por qué dictarle cómo contestar.
         pregunta = f"{resumen}\n¿Se lo dejo listo?"
+        # El resumen es la respuesta del turno, no un mensaje ADEMÁS de la del
+        # modelo. Antes salían los dos: el resumen correcto y, pegado, lo que
+        # el modelo quisiera escribir encima —"quedamos a la espera de su
+        # confirmación de pago"—, que le dice al cliente que el pedido ya está
+        # hecho cuando todavía no existe. El cliente se queda esperando un link
+        # que no llega. El prompt ya pedía no hacerlo; no alcanzó.
+        ctx.respuesta_obligatoria = pregunta
         return (
             "Ya se le envió al cliente el resumen con el total, la dirección "
             "de entrega y la pregunta de cierre. NO repitas el detalle ni el "
             "total: solo espera su respuesta.",
-            [Mensaje(canal=ctx.canal, destino=ctx.destino, tipo="texto", texto=pregunta)],
+            [],
         )
     ctx.cliente.pedido_por_confirmar_hash = ""
     ctx.cliente.pedido_por_confirmar_resumen = ""

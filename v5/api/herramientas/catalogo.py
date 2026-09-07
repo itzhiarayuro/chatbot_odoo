@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import unicodedata
 from functools import lru_cache
+from itertools import groupby
 
 from rapidfuzz.distance import Indel
 
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from ..backends.base import Backend
 from ..eventos.modelos import TipoEvento
-from ..inventario import inferir_anios
+from ..inventario import inferir_anios, normalizar_modelo_cliente
 from ..modelos import ESTADOS_QUE_RESERVAN, Producto
 from ..precios import precio_para
 from .registro import Contexto, Herramienta
@@ -30,6 +31,14 @@ UMBRAL = 0.34
 # fallback ciego que devolvía "lo más parecido" sin importar qué tan bajo.
 UMBRAL_CORTESIA = 0.30
 MAX_RESULTADOS = 5
+# Cuánto se degrada un producto cuya CABEZA (el tipo de pieza, ver
+# _cabeza_cacheada) no es lo que el cliente nombró. No es exclusión: queda por
+# debajo de las piezas correctas, pero sigue disponible si no hay nada mejor.
+PENALIZACION_OTRA_PIEZA = 0.5
+# Cuántas piezas correctas tienen que aparecer para dejar de entregar las que
+# solo nombran la pieza de refilón. Es el máximo que el bot muestra por
+# mensaje: con tres correas de verdad, la polea sobra.
+MIN_PIEZAS_CORRECTAS = 3
 
 # Línea propia del negocio: se identifica por el campo `marca` (lo que Odoo
 # resuelve vía x_marca_texto — ver ítem #Q5), NUNCA por el texto del nombre —
@@ -79,6 +88,40 @@ def _tokens_producto_cacheado(default_code: str, name: str) -> frozenset[str]:
     """Vocabulario (nombre + referencia) de un producto, memoizado por su
     contenido — ver _normalizar_cacheado."""
     return frozenset(_tokens(name)) | frozenset(_tokens(default_code))
+
+
+@lru_cache(maxsize=200_000)
+def _cabeza_cacheada(name: str) -> str:
+    """Primer token significativo del NOMBRE: en un catálogo de repuestos es
+    el TIPO de pieza. "CORREA REP. AVEO" es una correa; "POLEA CORREA ALT." es
+    una polea y "TENSOR CORREA" un tensor — las tres traen la palabra "correa"
+    y por eso las tres puntúan 1.0 contra una consulta de "correa" (la
+    cobertura de palabras se satura: el término aparece, y con eso basta).
+
+    Reportado en vivo: a un cliente que pidió una correa para el Aveo se le
+    ofrecieron, como si fueran opciones de correa, un tensor y una polea."""
+    toks = _tokens(name)
+    return toks[0] if toks else ""
+
+
+def _cabeza_coincide(name: str, palabras_consulta) -> bool:
+    """¿La pieza que nombra el producto es la que pidió el cliente?
+
+    Compara solo la CABEZA (ver _cabeza_cacheada) contra las palabras de la
+    consulta, exacta o difusa (mismo umbral 0.8 del puntuador, para que
+    "correas" case con "correa"). Un producto sin cabeza legible se da por
+    bueno: no hay evidencia de que sea otra pieza."""
+    cabeza = _cabeza_cacheada(name)
+    if not cabeza:
+        return True
+    if cabeza in palabras_consulta:
+        return True
+    for palabra in palabras_consulta:
+        if min(len(palabra), len(cabeza)) < 0.667 * max(len(palabra), len(cabeza)):
+            continue
+        if Indel.normalized_similarity(palabra, cabeza) >= 0.8:
+            return True
+    return False
 
 
 def _construir_puntuador(consulta: str, *, incluir_similitud_global: bool = True):
@@ -146,6 +189,18 @@ def _construir_puntuador(consulta: str, *, incluir_similitud_global: bool = True
                 aciertos += mejor
 
         cobertura = aciertos / len(palabras_q)
+
+        # La consulta nombra una pieza y ESTE producto no es esa pieza: el
+        # término aparece, pero como complemento ("POLEA CORREA", "TENSOR
+        # CORREA" contra "correa"). Se degrada en vez de excluirse: si de
+        # verdad no hay ninguna correa, el complemento todavía puede aparecer
+        # —degradado— en lugar de dejar al cliente sin nada. Con correas
+        # reales en stock, estas caen por debajo y no entran a los tres que se
+        # muestran. Solo aplica cuando la cabeza del producto es conocida y
+        # ninguna palabra de la consulta la nombra, ni exacta ni difusa.
+        if not _cabeza_coincide(producto.name, palabras_q):
+            cobertura *= PENALIZACION_OTRA_PIEZA
+
         if not incluir_similitud_global:
             return cobertura
         global_ = global_cache.get(nombre)
@@ -257,7 +312,8 @@ def _modelo_coincide(producto: Producto, filtro: str) -> bool:
     nombre (R9, MB2000, NPR...) y no en la columna; darlas por universales las
     colaba en búsquedas de otro carro. Ante la duda, se excluye: es lo que evita
     ofrecer la pieza equivocada."""
-    if not normalizar(filtro):
+    filtro = normalizar_modelo_cliente(filtro)
+    if not filtro:
         return True
 
     # 1) Contra la columna: cubre el match exacto y el typo (ej. "gran vitara").
@@ -275,8 +331,10 @@ def _modelo_coincide(producto: Producto, filtro: str) -> bool:
     #    con "soporte" en el nombre como si fueran de Sportage). Se exigen
     #    TODOS los tokens del modelo para que "grand vitara" no lo arrastre un
     #    "grand i10" por compartir "grand".
-    tokens_modelo = set(_tokens(filtro))
-    tokens_nombre = set(_tokens(producto.name))
+    # La K es parte del modelo: descartarla como token corto hacía coincidir
+    # K-2.7 con cualquier otro vehículo de motor 2.7.
+    tokens_modelo = set(filtro.split())
+    tokens_nombre = set(normalizar_modelo_cliente(producto.name).split())
     return bool(tokens_modelo) and tokens_modelo <= tokens_nombre
 
 
@@ -366,6 +424,29 @@ def buscar(backend: Backend, consulta: str,
     (expandirla mezclaría las dos familias entre sí)."""
     candidatos = productos_disponibles(backend)
     candidatos = _filtrar_por_vehiculo(candidatos, marca, modelo, categoria, anio)
+    # Una referencia o un nombre completo selecciona esa pieza. La cobertura
+    # difusa también satura para sus variantes y antes ganaba la de más stock.
+    original = normalizar(consulta_original or consulta)
+    if original:
+        referencias = [p for p in candidatos if _normalizar_cacheado(p.default_code) == original]
+        nombres = [p for p in candidatos if _normalizar_cacheado(p.name) == original]
+        seleccionados = referencias or nombres
+        if seleccionados:
+            seleccionados.sort(key=lambda p: -p.disponible)
+            return seleccionados[:limite], True
+
+    # Si el tipo pedido existe literalmente como cabeza, no completar la
+    # oferta con otra pieza por compartir un complemento: TAPIZADO BAUL no
+    # es TAPA BAUL, aunque solo haya dos tapizados. Los sinónimos conservan
+    # las cabezas equivalentes (PASTILLA / BALATA / ANTIRUIDO).
+    palabras_originales = _tokens(consulta_original or consulta)
+    if palabras_originales:
+        cabezas = {palabras_originales[0]}
+        for grupo in grupos_sinonimos or []:
+            if palabras_originales[0] in grupo:
+                cabezas.update(grupo)
+        if any(_cabeza_cacheada(p.name) in cabezas for p in candidatos):
+            candidatos = [p for p in candidatos if _cabeza_coincide(p.name, cabezas)]
     # Con vehículo dado no hay margen de cortesía: o está lo suyo, o arriba se
     # resuelve con la línea propia (GTI) o se le pide otro modelo/año. Ofrecer
     # "lo más parecido" de otro vehículo es justo el cross-model reportado.
@@ -390,6 +471,26 @@ def buscar(backend: Backend, consulta: str,
                 or (_familia_pieza(p.name, grupos_sinonimos) & familia_consulta)
             ]
 
+    # También importa el complemento de la pieza: un BOCEL BOMPER no es un
+    # BOCEL ESTRIBO; una BOMBA PPAL. no es AUX. Cuando el catálogo cubre todos
+    # los términos pedidos, las coincidencias parciales no son alternativas.
+    # Cada grupo representa alternativas de un concepto, nunca palabras que
+    # el producto deba contener todas a la vez.
+    conceptos = []
+    for palabra in palabras_originales:
+        alternativas = {palabra}
+        for grupo in grupos_sinonimos or []:
+            if palabra in grupo:
+                alternativas.update(grupo)
+        conceptos.append(alternativas)
+    if conceptos:
+        completos = [p for p in candidatos if all(
+            alternativas & _tokens_producto_cacheado(p.default_code, p.name)
+            for alternativas in conceptos
+        )]
+        if completos:
+            candidatos = completos
+
     puntuador = _construir_puntuador(consulta)
     puntuados = [(puntuador(p), p) for p in candidatos]
     filtrados = [(s, p) for s, p in puntuados if s >= UMBRAL]
@@ -413,7 +514,44 @@ def buscar(backend: Backend, consulta: str,
         cerca = [(s, p) for s, p in cerca if s >= UMBRAL_CORTESIA]
         filtrados = sorted(cerca, key=lambda x: x[0], reverse=True)
     filtrados.sort(key=lambda x: (-x[0], -x[1].disponible))
-    return [p for _, p in filtrados[:limite]], exacto
+    # Con la misma relevancia, mostrar variantes distintas antes de repetir
+    # el mismo nombre por proveedor. En el catálogo real, tres bombas
+    # principales de hierro tapaban la auxiliar aun cuando también había.
+    # No se promociona un resultado menos relevante ni se elimina proveedor.
+    diversos = []
+    for _, grupo in groupby(filtrados, key=lambda item: item[0]):
+        vistos = set()
+        repetidos = []
+        for item in grupo:
+            nombre = _normalizar_cacheado(item[1].name)
+            if nombre in vistos:
+                repetidos.append(item)
+            else:
+                vistos.add(nombre)
+                diversos.append(item)
+        diversos.extend(repetidos)
+    filtrados = diversos
+    resultado = [p for _, p in filtrados[:limite]]
+
+    # Si ya hay suficientes productos que SON la pieza pedida, los que solo la
+    # nombran de refilón ("POLEA CORREA", "TENSOR CORREA" contra "correa") no
+    # se le entregan al modelo. Degradarlos en el puntaje no basta: la regla de
+    # "máximo tres por mensaje" vive en el prompt, y el modelo ya demostró en
+    # vivo que elige mal cuáles — le ofreció al cliente un tensor y una polea
+    # como si fueran opciones de correa.
+    #
+    # El corte es MIN_PIEZAS_CORRECTAS, no "si hay al menos una": la cabeza es
+    # una heurística y en este catálogo falla a veces (las pastillas de freno
+    # están cargadas como "ANTIRUIDO ... PASTILLA", cabeza "antiruido"). Con
+    # pocos aciertos de cabeza puede ser la heurística fallando, no el
+    # catálogo, y ahí se prefiere mostrar de más antes que esconder lo que sí
+    # existe. Los sinónimos ya cubren ese caso concreto (ver NEGOCIO_SINONIMOS).
+    palabras_q = _tokens(consulta)
+    if palabras_q:
+        correctos = [p for p in resultado if _cabeza_coincide(p.name, palabras_q)]
+        if len(correctos) >= MIN_PIEZAS_CORRECTAS:
+            return correctos, exacto
+    return resultado, exacto
 
 
 def es_marca_propia(producto: Producto) -> bool:
@@ -430,14 +568,55 @@ def es_marca_propia(producto: Producto) -> bool:
 def buscar_marca_propia(
     backend: Backend, *, modelo: str = "", categoria: str = "",
     anio: int = 0, limite: int = MAX_RESULTADOS,
+    pista_pieza: str = "", grupos_sinonimos: list[set[str]] | None = None,
 ) -> list[Producto]:
     """Existencias de la línea propia (marca == 'GTI') para el mismo vehículo.
-    Sustituto cuando el producto exacto que pidió el cliente no tiene stock."""
+    Sustituto cuando el producto exacto que pidió el cliente no tiene stock.
+
+    Exige saber QUÉ pieza es. El filtro de vehículo por sí solo NO alcanza:
+    `categoria` la llena el LLM y es opcional, así que con categoría vacía
+    "balatas del Versa" sin stock devolvía CUALQUIER producto de línea propia
+    para el Versa — una batería, por ejemplo. El guard de familia de pieza
+    que ya protege a `buscar()` (ver Fallo 5) no llegaba hasta esta rama.
+
+    Sin ninguna señal de pieza —ni `categoria` ni una familia reconocible en
+    `pista_pieza`— devuelve vacío a propósito: ofrecer otra pieza es peor que
+    decir que no hay. Arriba, `_consultar_stock` usa como pista el nombre del
+    producto agotado que el cliente sí pidió, que es la señal más confiable de
+    qué pieza quiere (ver ahí)."""
+    familia = (
+        _familia_pieza(pista_pieza, grupos_sinonimos) if grupos_sinonimos else frozenset()
+    )
+    hay_categoria = bool(normalizar(categoria))
+    if not hay_categoria and not familia:
+        return []
+
     candidatos = [
         p for p in productos_disponibles(backend)
         if es_marca_propia(p) and p.disponible > 0
     ]
     candidatos = _filtrar_por_vehiculo(candidatos, "", modelo, categoria, anio)
+
+    if familia:
+        if hay_categoria:
+            # La categoría ya acotó la pieza: misma semántica lenient que
+            # buscar() — solo se descarta el candidato cuya familia es
+            # conocida Y no comparte ninguna con la pedida (un "KIT DE
+            # FRENOS" sin familia detectable no se cae por esto).
+            candidatos = [
+                p for p in candidatos
+                if not (f := _familia_pieza(p.name, grupos_sinonimos)) or (f & familia)
+            ]
+        else:
+            # La familia es la ÚNICA señal y acá no hay puntaje léxico que
+            # respalde nada: se exige que el candidato SEA de esa familia. No
+            # basta con que no la contradiga, que es justo por donde se colaba
+            # la batería contra una consulta de balatas.
+            candidatos = [
+                p for p in candidatos
+                if _familia_pieza(p.name, grupos_sinonimos) & familia
+            ]
+
     return candidatos[:limite]
 
 
@@ -501,7 +680,7 @@ class EntradaConsultarStock(BaseModel):
     )
 
 
-def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
+def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto, *, para_cliente: bool = False) -> str:
     # Revalidación: el cliente quiere el dato de ahora mismo, no el que quedó
     # en caché hace hasta 45s (ver BackendSheets._ttl) — se lee fresco antes
     # de buscar.
@@ -530,18 +709,30 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
     )
     # Fase 5: nunca se revela cuánto hay. Si no hay existencias, el producto
     # simplemente no aparece — no se dice "AGOTADO" con el dato de que sí
-    # existe la referencia pero en 0.
+    # existe la referencia pero en 0. Pero antes de descartarlos: los que SÍ
+    # matchearon la consulta y están en cero dicen QUÉ pieza pidió el cliente,
+    # que es la pista más confiable para sustituir (mejor que el texto crudo:
+    # el mayorista pide por referencia, "BAT-AVEO-01", y esa cadena no se
+    # parece en nada al nombre del equivalente de línea propia).
+    agotados = [p for p in encontrados if p.disponible <= 0]
     encontrados = [p for p in encontrados if p.disponible > 0]
 
     # Sustitución por línea propia (Bug 1): si el cliente ya dio su vehículo y no
     # hay stock del producto exacto, se ofrece SOLO el equivalente de marca
     # propia (GTI) para ese mismo modelo/año — nunca algo de otro carro.
+    # El vehículo NO alcanza como filtro: sin señal de qué pieza es, esto
+    # ofrecía cualquier producto GTI de ese carro (una batería contra una
+    # consulta de balatas). buscar_marca_propia exige categoría o familia de
+    # pieza, y se abstiene si no tiene ninguna de las dos — ver su docstring.
     hay_vehiculo = bool(entrada.modelo) or bool(entrada.anio)
     sustituto = False
     if not encontrados and hay_vehiculo:
         encontrados = buscar_marca_propia(
             ctx.backend, modelo=entrada.modelo,
-            categoria=entrada.categoria, anio=entrada.anio,
+            categoria=entrada.categoria or (agotados[0].categoria if agotados else ""),
+            anio=entrada.anio,
+            pista_pieza=agotados[0].name if agotados else entrada.consulta,
+            grupos_sinonimos=grupos,
         )
         sustituto = bool(encontrados)
 
@@ -640,6 +831,15 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
         )
         return cabeza + "\n".join(lineas)
 
+    if para_cliente:
+        oferta = "Tengo " + "; ".join(lineas[:3]) + "."
+        if len(lineas) == 1:
+            return oferta + " ¿Cuántas unidades necesita?"
+        if len(lineas) > 3:
+            mas = len(lineas) - 3
+            return oferta + (" Hay otra opción. ¿Quiere verla?" if mas == 1
+                             else f" Hay {mas} opciones más. ¿Quiere verlas?")
+        return oferta + " ¿Cuál le sirve?"
     return "\n".join(lineas)
 
 

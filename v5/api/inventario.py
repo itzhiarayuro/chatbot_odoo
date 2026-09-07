@@ -24,7 +24,15 @@ import unicodedata
 def _norm(texto: str) -> str:
     limpio = unicodedata.normalize("NFD", str(texto or "").lower())
     limpio = "".join(c for c in limpio if unicodedata.category(c) != "Mn")
-    return " ".join(limpio.replace("-", " ").replace("/", " ").split())
+    limpio = re.sub(r"[-‐‑–—/]", " ", limpio)
+    return " ".join(limpio.split())
+
+
+def normalizar_modelo_cliente(texto: str) -> str:
+    """Variantes de escritura comprobadas contra nombres del catálogo."""
+    n = _norm(texto)
+    n = re.sub(r"\bk\s*(2\.7|3\.0)\b", r"k \1", n)
+    return re.sub(r"\bwingo\b", "twingo", n)
 
 
 # Modelos de vehículo conocidos, multimarca. Se comparan normalizados; los de
@@ -42,7 +50,7 @@ MODELOS_VEHICULO: tuple[str, ...] = (
     "picanto", "morning", "new rio", "rio", "stonic", "cerato", "forte",
     "soul", "sorento", "carens", "carnival", "sedona", "k2500", "k2700",
     "k3", "k5", "pregio", "frontier", "mohave", "niro", "seltos", "spectra",
-    "shuma", "besta", "soluto",
+    "shuma", "besta", "soluto", "k 2.7", "k 3.0",
     # Chevrolet (y Daewoo, mismo linaje de modelos en Colombia)
     "grand vitara", "aveo", "spark", "optra", "corsa", "luv", "sail",
     "onix", "matiz", "cobalt", "sonic", "cruze", "tracker", "captiva",
@@ -77,10 +85,10 @@ _ANIO_RE = re.compile(r"\b(19|20)\d{2}\b")
 
 def inferir_modelo(nombre: str) -> str:
     """Devuelve el modelo reconocido en el nombre (en mayúsculas) o ''."""
-    n = f" {_norm(nombre)} "
+    n = f" {normalizar_modelo_cliente(nombre)} "
     for modelo in _MODELOS_ORDENADOS:
         if f" {modelo} " in n or re.search(rf"\b{re.escape(modelo)}\b", n):
-            return modelo.upper()
+            return modelo.upper().replace("K ", "K-")
     return ""
 
 
