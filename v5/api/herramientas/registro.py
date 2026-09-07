@@ -49,6 +49,15 @@ class Contexto:
     # agente. registrar_pedido lo exige para pasar de "aquí está el resumen"
     # a "pedido creado": una pregunta como "¿cuánto es?" no cuenta.
     ultima_entrada_afirmativa: bool = False
+    # Texto que DEBE ser la respuesta del turno, tal cual, en vez de lo que
+    # escriba el modelo. Lo usa el resumen de confirmación del pedido: es
+    # estado crítico (cantidades, total, dirección y la pregunta de cierre) y
+    # no puede quedar a merced de lo que el modelo decida decir encima.
+    # Reportado en vivo: el resumen salía bien y el modelo, en el MISMO turno,
+    # agregaba "quedamos a la espera de su confirmación de pago" — el cliente
+    # leía que el pedido ya estaba hecho, se quedaba esperando un link que
+    # nunca llegó (el pedido ni siquiera existía todavía) y la venta se moría.
+    respuesta_obligatoria: str = ""
 
     @property
     def telefono(self) -> str:

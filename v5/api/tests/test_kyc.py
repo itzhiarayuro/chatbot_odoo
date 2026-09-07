@@ -1,6 +1,8 @@
 """Fase 3: preguntas de seguridad (KYC)."""
 
-from ..flujo import MENSAJE_KYC_FALLIDO, MENSAJE_KYC_OK, gate_kyc, identificar
+from ..flujo import (
+    MENSAJE_KYC_FALLIDO, gate_kyc, identificar, saludo_identificado,
+)
 from ..modelos import Cliente, EtapaFlujo, FichaCliente, TipoCliente
 
 
@@ -35,7 +37,7 @@ def test_kyc_respuesta_correcta_desbloquea(backend):
     # (ej. una placa como "ABC123") crudo al agente de IA libre — ver el bug
     # de seguridad real de abajo.
     assert r.bloquear
-    assert r.texto == MENSAJE_KYC_OK
+    assert r.texto == saludo_identificado(r.cliente)
     assert cliente.kyc_verificado
 
 
@@ -208,4 +210,28 @@ def test_kyc_sigue_aceptando_la_respuesta_exacta_con_ruido_de_formato(backend):
     cliente.kyc_campo_pendiente = "ciudad"
     r = gate_kyc(backend, cliente, f"  {cliente.ciudad.upper()}.  ")
     assert cliente.kyc_verificado
-    assert r.texto == MENSAJE_KYC_OK
+    assert r.texto == saludo_identificado(r.cliente)
+
+
+# --- saludo tras validar identidad -------------------------------------------
+
+
+def test_saludo_identificado_usa_el_primer_nombre_y_presenta_al_asesor():
+    from ..flujo import saludo_identificado
+    from ..ia.persona import NOMBRE_ASESOR
+
+    saludo = saludo_identificado(Cliente(nombre="JUAN CARLOS PEREZ GOMEZ"))
+    assert "Hola Juan," in saludo
+    # Ni el nombre completo ni lenguaje de sistema.
+    assert "PEREZ" not in saludo
+    assert "identidad" not in saludo.lower()
+    assert NOMBRE_ASESOR in saludo
+
+
+def test_saludo_identificado_sin_nombre_no_deja_hueco():
+    """Ficha sin nombre: se saluda igual, sin inventar uno y sin un "Hola ,"."""
+    from ..flujo import saludo_identificado
+
+    saludo = saludo_identificado(Cliente(nombre=""))
+    assert saludo.startswith("Hola, ")
+    assert "Hola ," not in saludo

@@ -57,3 +57,42 @@ def test_no_pierde_ninguno_de_los_dos_origenes():
 def test_sin_avisos_de_ningun_origen_devuelve_vacio():
     ctx = _contexto()
     assert _avisos_del_turno(ctx, _ResultadoFalso([])) == []
+
+
+# --- respuesta obligatoria ----------------------------------------------------
+#
+# Reportado en vivo: al cliente le llegó el resumen del pedido con el total y
+# "¿Se lo dejo listo?", y pegado, en el mismo turno, "Perfecto, quedamos a la
+# espera de su confirmación de pago para cerrar el pedido." — texto del modelo.
+# El cliente entendió que el pedido ya estaba hecho y se quedó esperando un
+# link de pago que nunca llegó: el pedido ni siquiera existía, porque todavía
+# no había dado el "sí". La venta se murió ahí.
+
+from ..main import _texto_final
+
+
+def test_respuesta_obligatoria_reemplaza_el_texto_del_modelo():
+    ctx = _contexto()
+    ctx.respuesta_obligatoria = "20 x CORREA — Total $988,182\n¿Se lo dejo listo?"
+    final = _texto_final(
+        "Perfecto, quedamos a la espera de su confirmación de pago.", ctx
+    )
+    assert final == ctx.respuesta_obligatoria
+    # Lo que dijo el modelo no puede sobrevivir ni pegado al final.
+    assert "espera de su confirmación" not in final
+
+
+def test_sin_respuesta_obligatoria_manda_el_texto_del_modelo():
+    ctx = _contexto()
+    assert _texto_final("Tengo tres opciones de correa.", ctx) == (
+        "Tengo tres opciones de correa."
+    )
+
+
+def test_respuesta_obligatoria_vacia_no_borra_la_respuesta():
+    """Un `respuesta_obligatoria` vacío es el caso normal (ninguna herramienta
+    la fijó). No puede dejar al cliente sin respuesta: Telegram rechaza un
+    mensaje vacío y el turno se perdería."""
+    ctx = _contexto()
+    ctx.respuesta_obligatoria = ""
+    assert _texto_final("Listo, se lo aparto.", ctx) == "Listo, se lo aparto."

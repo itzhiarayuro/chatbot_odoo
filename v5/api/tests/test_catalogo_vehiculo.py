@@ -2,7 +2,10 @@
 especial por cliente en el catálogo."""
 
 from ..backends.memoria import BackendMemoria
-from ..herramientas.catalogo import EntradaConsultarStock, _consultar_stock, buscar, es_marca_propia
+from ..herramientas.catalogo import (
+    EntradaConsultarStock, _consultar_stock, buscar, es_marca_propia,
+    parsear_sinonimos,
+)
 from ..herramientas.registro import Contexto
 from ..modelos import Cliente, Producto
 
@@ -614,3 +617,45 @@ def test_sustituye_cuando_la_linea_propia_es_de_la_misma_pieza(config):
     assert "BAL-GTI-09" in salida
     # Y la batería del mismo carro NO se cuela en la sustitución.
     assert "BAT-GTI-01" not in salida
+
+
+# --- "correa" no puede devolver una POLEA ni un TENSOR ------------------------
+#
+# Reportado en vivo: el cliente pidió "una correa para un aveo" y el bot le
+# ofreció, como si fueran opciones de correa, un "Tensor Correa" y una "Polea
+# Correa Alt.". Las tres traen la palabra "correa" en el nombre, así que las
+# tres saturan la cobertura de palabras en 1.0 — el puntaje no las separaba.
+
+
+def _backend_correas_aveo() -> BackendMemoria:
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(default_code="96417177+", name="CORREA REP. AVEO/OPTRA 1.4",
+                 marca="GTI", list_price=47970, stock_real=50, modelo="Aveo"),
+        Producto(default_code="POL-001", name="POLEA CORREA ALT. AVEO 1.4",
+                 marca="IDEAL", list_price=16650, stock_real=20, modelo="Aveo"),
+        Producto(default_code="COR-002", name="CORREA ALTERNADOR AVEO 1.6",
+                 marca="GTI", list_price=52000, stock_real=15, modelo="Aveo"),
+        Producto(default_code="COR-003", name="CORREA REPARTICION AVEO 1.6",
+                 marca="IDEAL", list_price=61000, stock_real=8, modelo="Aveo"),
+    ])
+    return backend
+
+
+def test_correa_rankea_correas_sobre_poleas_y_tensores(config):
+    grupos = parsear_sinonimos(config.negocio_sinonimos)
+    res, _ = buscar(_backend_correas_aveo(), "correa", modelo="Aveo",
+                    grupos_sinonimos=grupos, consulta_original="correa")
+    # Los tres primeros —lo único que el bot muestra— son correas de verdad.
+    assert all(p.name.startswith("CORREA") for p in res[:3]), [p.name for p in res[:3]]
+    # La polea no desaparece del catálogo, pero queda de última.
+    assert res[-1].default_code == "POL-001"
+
+
+def test_pedir_polea_si_devuelve_la_polea(config):
+    """El contrapeso: la penalización no puede esconder la pieza cuando el
+    cliente SÍ la pide por su nombre."""
+    grupos = parsear_sinonimos(config.negocio_sinonimos)
+    res, _ = buscar(_backend_correas_aveo(), "polea", modelo="Aveo",
+                    grupos_sinonimos=grupos, consulta_original="polea")
+    assert res[0].default_code == "POL-001"

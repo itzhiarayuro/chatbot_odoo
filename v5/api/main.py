@@ -870,6 +870,23 @@ def _avisos_del_turno(contexto: Contexto, resultado: "ResultadoAgente") -> list[
     return contexto.avisos + resultado.adjuntos
 
 
+def _texto_final(texto_modelo: str, contexto: Contexto) -> str:
+    """Lo que de verdad se le responde al cliente en este turno.
+
+    Si una herramienta fijó `respuesta_obligatoria` (hoy: el resumen de
+    confirmación del pedido), ese texto REEMPLAZA lo que escribió el modelo,
+    no se le suma. Sumarlo era el bug reportado en vivo: al cliente le llegaba
+    el resumen correcto y, pegado, "quedamos a la espera de su confirmación de
+    pago" — leía que el pedido ya estaba hecho, se quedaba esperando un link
+    que nunca llegó, y el pedido ni siquiera existía todavía (el "sí" aún no
+    se había dado). El prompt ya le pedía al modelo no escribir nada encima;
+    un modelo pequeño no lo respeta, así que la garantía se toma acá.
+
+    Función pura, para poder probarla sin levantar el agente/LLM completo —
+    mismo criterio que `_avisos_del_turno`."""
+    return contexto.respuesta_obligatoria or texto_modelo
+
+
 async def _entregar_avisos(avisos: list[Mensaje], cliente: Cliente, registro) -> bool:
     """Manda los mensajes del turno por el notificador y verifica que n8n los
     haya aceptado. Devuelve True si salieron todos.
@@ -1316,6 +1333,7 @@ async def chat(
     resultado.texto = _corregir_reenvio_codigo_no_enviado(
         resultado.texto, resultado.herramientas_usadas
     )
+    resultado.texto = _texto_final(resultado.texto, contexto)
     # El historial tiene que quedar con lo que el cliente VIO, no con lo que el
     # modelo escribió antes de las correcciones de arriba (ver
     # MemoriaConversaciones.reemplazar_ultima_respuesta).

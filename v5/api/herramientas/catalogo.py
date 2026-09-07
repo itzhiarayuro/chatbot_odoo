@@ -30,6 +30,10 @@ UMBRAL = 0.34
 # fallback ciego que devolvía "lo más parecido" sin importar qué tan bajo.
 UMBRAL_CORTESIA = 0.30
 MAX_RESULTADOS = 5
+# Cuánto se degrada un producto cuya CABEZA (el tipo de pieza, ver
+# _cabeza_cacheada) no es lo que el cliente nombró. No es exclusión: queda por
+# debajo de las piezas correctas, pero sigue disponible si no hay nada mejor.
+PENALIZACION_OTRA_PIEZA = 0.5
 
 # Línea propia del negocio: se identifica por el campo `marca` (lo que Odoo
 # resuelve vía x_marca_texto — ver ítem #Q5), NUNCA por el texto del nombre —
@@ -79,6 +83,20 @@ def _tokens_producto_cacheado(default_code: str, name: str) -> frozenset[str]:
     """Vocabulario (nombre + referencia) de un producto, memoizado por su
     contenido — ver _normalizar_cacheado."""
     return frozenset(_tokens(name)) | frozenset(_tokens(default_code))
+
+
+@lru_cache(maxsize=200_000)
+def _cabeza_cacheada(name: str) -> str:
+    """Primer token significativo del NOMBRE: en un catálogo de repuestos es
+    el TIPO de pieza. "CORREA REP. AVEO" es una correa; "POLEA CORREA ALT." es
+    una polea y "TENSOR CORREA" un tensor — las tres traen la palabra "correa"
+    y por eso las tres puntúan 1.0 contra una consulta de "correa" (la
+    cobertura de palabras se satura: el término aparece, y con eso basta).
+
+    Reportado en vivo: a un cliente que pidió una correa para el Aveo se le
+    ofrecieron, como si fueran opciones de correa, un tensor y una polea."""
+    toks = _tokens(name)
+    return toks[0] if toks else ""
 
 
 def _construir_puntuador(consulta: str, *, incluir_similitud_global: bool = True):
@@ -146,6 +164,27 @@ def _construir_puntuador(consulta: str, *, incluir_similitud_global: bool = True
                 aciertos += mejor
 
         cobertura = aciertos / len(palabras_q)
+
+        # La consulta nombra una pieza y ESTE producto no es esa pieza: el
+        # término aparece, pero como complemento ("POLEA CORREA", "TENSOR
+        # CORREA" contra "correa"). Se degrada en vez de excluirse: si de
+        # verdad no hay ninguna correa, el complemento todavía puede aparecer
+        # —degradado— en lugar de dejar al cliente sin nada. Con correas
+        # reales en stock, estas caen por debajo y no entran a los tres que se
+        # muestran. Solo aplica cuando la cabeza del producto es conocida y
+        # ninguna palabra de la consulta la nombra, ni exacta ni difusa.
+        cabeza = _cabeza_cacheada(producto.name)
+        if cabeza and cabeza not in palabras_q:
+            parecida = False
+            for palabra in palabras_q:
+                if min(len(palabra), len(cabeza)) < 0.667 * max(len(palabra), len(cabeza)):
+                    continue
+                if Indel.normalized_similarity(palabra, cabeza) >= 0.8:
+                    parecida = True
+                    break
+            if not parecida:
+                cobertura *= PENALIZACION_OTRA_PIEZA
+
         if not incluir_similitud_global:
             return cobertura
         global_ = global_cache.get(nombre)
