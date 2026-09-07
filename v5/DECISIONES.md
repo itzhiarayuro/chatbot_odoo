@@ -54,6 +54,25 @@ castigo se multiplica según el tipo de fallo (un 429 castiga distinto que un 50
 
 Cada intento se registra con proveedor, latencia y error → trazabilidad.
 
+### Presupuesto total de la rotación — `Config.ia_presupuesto_total_s`
+
+Lo de arriba tiene un techo por LLAMADA (`ia_timeout_s`, 30 s), pero no tenía
+techo para TODA la rotación. n8n espera como máximo 60 s por `/chat`
+(`n8n/v2/01 — Canal de entrada.json`). Con varios proveedores en `IA_ORDEN`
+más el reintento de reparación y el último intento sin herramientas, el
+peor caso superaba esos 60 s con holgura: n8n se rendía y no le llegaba
+nada al cliente, aunque el backend sí terminara componiendo una respuesta
+— demasiado tarde. Reproducido y corregido el 2026-09-07 (ver
+`docs/diagnosticos/2026-09-07-presupuesto-ia-n8n.md`): un cliente preguntó
+por una balata, confirmó con "Sí" y se quedó sin respuesta.
+
+`ia_presupuesto_total_s` (default 40 s) acota TODA la función
+`Rotador.completar()`: se corta antes de empezar una llamada nueva (nunca a
+mitad de una) y cada llamada se acota al tiempo que queda del presupuesto.
+Detalle de httpx: `timeout=None` explícito significa "sin timeout"
+(infinito), no "usa el del cliente" — el código nunca pasa `None`, usa el
+centinela `httpx.USE_CLIENT_DEFAULT`.
+
 ## Memoria — `ia/agente.py`
 
 `MemoriaConversaciones` guarda **solo `role` + `content` de texto**. Los
@@ -302,6 +321,76 @@ reusa exactamente el mismo camino que la autovalidación de demo
 cliente. Los endpoints de datos exigen `API_TOKEN` (el HTML lo pide una vez y lo
 guarda en localStorage); el HTML en sí no expone datos. Un archivo, sin
 frameworks ni build: `api/panel.py`.
+
+## Vigilante — `api/vigilante/`
+
+Supervisor que detecta cuando algo se cae y, en modo `auto`, avisa solo.
+Nace de la misma lección que el resto de este documento: nadie se enteraba
+cuando el bot se colgaba hasta que un cliente lo reportaba (ver
+`docs/diagnosticos/2026-09-07-busqueda-catalogo.md`, donde ni siquiera se
+pudo reconstruir el transcript porque `EVENTOS=memoria` se evaporó en un
+reinicio).
+
+**Prerrequisito bloqueante — resuelto el 2026-09-07:** `EVENTOS=firestore` +
+`GOOGLE_CLOUD_PROJECT=chatbot-odoo-505419`. La base Firestore `(default)`
+no existía en el proyecto (las dos que había pertenecen a otras apps del
+mismo cliente en el mismo proyecto GCP compartido — `ai-studio-*`); se creó
+en `us-central1`. La cuenta de servicio `sheets-chatbot@...` no tenía
+NINGÚN rol IAM en el proyecto (solo acceso al Sheet por fuera de GCP); se le
+dio `roles/datastore.user`, acotado solo a Firestore.
+
+**Capa 1 — detección (`deteccion.py`, funciones puras):**
+
+- `MENSAJE_RECIBIDO` sin `RESPUESTA_ENVIADA` correlativa pasado un margen
+  holgado (120 s — con `ia_presupuesto_total_s` de por medio, un turno sano
+  no se acerca a eso). Es el detector del bug de arriba: si `/chat` revienta
+  antes de responder, esto lo agarra.
+- `ESCALAMIENTO_HUMANO` con motivo `entrega_fallida_n8n`,
+  `notificador_no_configurado` o `ia_degradada` — no re-detecta nada, esos
+  motivos YA los emite `main.py`; el Vigilante solo los persiste como
+  incidente consultable.
+- Todos los proveedores de IA en castigo a la vez (`Rotador.estado_salud()`).
+
+Simplificación deliberada sobre el diseño original: sin `reglas.yaml`.
+PyYAML no estaba en `requirements.txt` — se habría roto la imagen en
+silencio. Los umbrales viven como constantes en `reglas.py`.
+
+**Capa 2 — remediación automática (`remediacion.py`, `circuito.py`),
+`VIGILANTE_MODO=auto`:** una sola acción en la whitelist — alertar de
+inmediato en la PRIMERA detección de un incidente de severidad alta. No
+reenvía mensajes ni PDFs perdidos: el evento solo guarda texto recortado
+(`TOPE_TEXTO=500`), no el `Mensaje` completo, y reenviar con datos
+incompletos es peor que no reenviar.
+
+Aviso por un bot de Telegram DEDICADO (`VIGILANTE_ALERTA_TELEGRAM_TOKEN` /
+`_CHAT_ID`, `@Alertaodoo_bot`), llamado directo a la API de Telegram — a
+propósito por fuera de `N8N_NOTIFICAR_URL`: si n8n es lo que está fallando
+(la propia regla `entrega_fallida_n8n`), avisar por el mismo camino roto no
+avisa nada. Cae al `Notificador`/`VENDEDOR_DESTINO` de siempre si el bot
+dedicado no está configurado.
+
+`CircuitoRemediacion`: tope de `VIGILANTE_MAX_ALERTAS_HORA` (default 5) por
+hora; al llegar ahí se abre y NO se cierra solo — reabrirlo es una decisión
+humana, no automática. Prohibido por estructura: `remediacion.py` no
+importa nada de `ciclo.py` ni los métodos de escritura de pedidos/pagos del
+`Backend` — no puede aprobar un pago, tocar stock, ni escribir en
+Odoo/Siigo aunque alguien se lo pida.
+
+**Ejecución:** `POST /vigilante/tick`, mismo patrón que `/logistica/tick` y
+`/reservas/tick` — Cloud Scheduler cada minuto (`tick-vigilante-v5`,
+`us-central1`). Consecuencia de la plataforma, no del diseño: Cloud
+Scheduler no baja de 1 minuto, así que una alerta de Capa 2 llega en
+60-90 s, no antes. El bug real de arriba (timeout de IA) se resuelve mucho
+más rápido que eso porque se autocorrige DENTRO del mismo request, sin
+esperar ningún tick.
+
+**Estado activo hoy:** `VIGILANTE_MODO=auto` en producción, sin la semana de
+calibración en modo `observa` que el diseño original recomendaba — decisión
+de Juan para la demo, con el volumen bajo de una demo como mitigante. Capa 3
+(diagnóstico automático) no se construyó: se descartó a propósito que un
+LLM se autodiagnostique con estado crítico (mismo principio que ya aplica
+la rotación de proveedores — nunca confiarle a la IA el juicio sobre si
+algo salió bien).
 
 ## Fuera de alcance (a propósito)
 
