@@ -58,10 +58,12 @@ class EntradaRegistrarPedido(BaseModel):
             "del cliente, que es lo normal."
         ),
     )
-    direccion_entrega: str = Field(
-        default="",
-        description="Dirección donde se entrega. Pídesela al cliente si no la sabes.",
-    )
+    # NO hay campo de dirección a propósito. La entrega va SIEMPRE a la
+    # dirección de la ficha del cliente (Clientes_Seguridad), que solo puede
+    # tocar personal interno. Cuando existía este campo, el modelo lo llenaba
+    # con lo que el cliente escribiera en el chat —o con lo que él mismo
+    # infiriera— y esa dirección terminaba en el pedido y en la guía sin que
+    # nadie la hubiera validado. Ver `_direccion_de_entrega`.
 
 
 def _lineas_desde(ctx: Contexto, items: list[ItemPedido]) -> tuple[list[LineaPedido], str]:
@@ -125,19 +127,28 @@ def _mismas_lineas(a: list[LineaPedido], b: list[LineaPedido]) -> bool:
     return {(l.default_code, l.qty) for l in a} == {(l.default_code, l.qty) for l in b}
 
 
-def _hash_confirmacion(lineas: list[LineaPedido], flete: float) -> str:
+def _hash_confirmacion(lineas: list[LineaPedido], flete: float,
+                       direccion: str = "") -> str:
     """Hash estable de QUÉ se le va a registrar al cliente (referencias,
-    cantidades y flete). Sirve para saber si el "sí" que acaba de decir el
-    cliente corresponde EXACTAMENTE al resumen que se le mostró la vez
-    anterior, o si el carrito cambió entre medias (otra cantidad, otro
-    producto) y hay que volver a mostrarle el resumen y pedir confirmación
-    de nuevo en vez de arrastrar un "sí" que ya no aplica a esto."""
+    cantidades, flete y dirección de entrega). Sirve para saber si el "sí" que
+    acaba de decir el cliente corresponde EXACTAMENTE al resumen que se le
+    mostró la vez anterior, o si algo cambió entre medias (otra cantidad, otro
+    producto, o un asesor le corrigió la dirección en la ficha) y hay que
+    volver a mostrarle el resumen y pedir confirmación de nuevo en vez de
+    arrastrar un "sí" que ya no aplica a esto.
+
+    La dirección entra al hash porque también entra al resumen: si no
+    estuviera, un cambio de dirección en la ficha entre el resumen y el "sí"
+    dejaría al cliente confirmando una entrega a un lugar y al pedido saliendo
+    a otro."""
     partes = sorted(f"{l.default_code}:{l.qty}" for l in lineas)
     partes.append(f"flete:{flete:.2f}")
+    partes.append(f"dir:{(direccion or '').strip().lower()}")
     return hashlib.sha256("|".join(partes).encode("utf-8")).hexdigest()
 
 
-def _texto_resumen(config, lineas: list[LineaPedido], flete: float) -> str:
+def _texto_resumen(config, lineas: list[LineaPedido], flete: float,
+                   direccion: str = "") -> str:
     detalle = "\n".join(
         f"{l.qty} x {l.name} a {config.moneda}{l.precio_unitario:,.0f} = "
         f"{config.moneda}{l.subtotal:,.0f}"
@@ -151,7 +162,12 @@ def _texto_resumen(config, lineas: list[LineaPedido], flete: float) -> str:
         )
     else:
         total = f"Total {config.moneda}{subtotal:,.0f}"
-    return f"{detalle}\n{total}"
+    # La dirección de entrega se le muestra al cliente SOLO acá, en el momento
+    # de cerrar el pedido — no al identificarse ni en ningún saludo. Es el
+    # único punto donde le sirve de algo verla, y es lo que confirma junto con
+    # los productos y el total.
+    entrega = f"\nEntrega a: {direccion}" if direccion else ""
+    return f"{detalle}\n{total}{entrega}"
 
 
 def _pedido_duplicado(ctx: Contexto, lineas: list[LineaPedido]) -> Pedido | None:
@@ -169,6 +185,58 @@ def _pedido_duplicado(ctx: Contexto, lineas: list[LineaPedido]) -> Pedido | None
         if p.estado in ESTADOS_QUE_RESERVAN and _mismas_lineas(p.lineas, lineas):
             return p
     return None
+
+
+def _direccion_de_entrega(ctx: Contexto) -> str:
+    """La ÚNICA fuente de la dirección de entrega: la ficha del cliente.
+
+    Nunca lo que el cliente escriba por chat ni lo que el modelo proponga. Un
+    cambio de dirección lo hace personal interno sobre la ficha; por el chat
+    solo se puede pedir que lo hagan (ver `_escalar_a_asesor`)."""
+    return (ctx.cliente.direccion or "").strip()
+
+
+def _escalar_a_asesor(ctx: Contexto, motivo: str, texto_cliente: str,
+                      texto_vendedor: str) -> list[Mensaje]:
+    """Deja el caso en manos de un humano: evento de trazabilidad, aviso al
+    cliente y aviso al vendedor. Devuelve los mensajes salientes.
+
+    Se usa para las dos cosas que este bot NO puede resolver solo alrededor de
+    la dirección de entrega: un cliente sin dirección cargada (típicamente uno
+    que se autorregistró por chat) y un cliente que dice que la dirección que
+    tenemos está mal."""
+    ctx.registro.emitir_de_cliente(
+        TipoEvento.ESCALAMIENTO_HUMANO,
+        ctx.cliente,
+        actor="sistema",
+        metadata={"motivo": motivo},
+    )
+    mensajes = [
+        Mensaje(canal=ctx.canal, destino=ctx.destino, tipo="texto", texto=texto_cliente)
+    ]
+    if ctx.config.vendedor_destino:
+        mensajes.append(
+            Mensaje(
+                canal=ctx.config.vendedor_canal or ctx.canal,
+                destino=ctx.config.vendedor_destino,
+                tipo="texto",
+                texto=texto_vendedor,
+            )
+        )
+    return mensajes
+
+
+MENSAJE_SIN_DIRECCION = (
+    "Para cerrar el pedido necesito la dirección de entrega confirmada, y "
+    "todavía no la tengo registrada en su cuenta. Ya le avisé a un asesor "
+    "para que la cargue y le termine el pedido con usted."
+)
+
+MENSAJE_DIRECCION_A_CORREGIR = (
+    "La dirección de entrega solo la puede cambiar un asesor, no la puedo "
+    "modificar por acá. Ya le avisé a uno para que la corrija y retome su "
+    "pedido con usted. Mientras tanto no lo registro."
+)
 
 
 def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
@@ -197,6 +265,32 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
             "(como que le reenvíes la factura), respóndele eso en vez de repetir el registro."
         )
 
+    # Sin dirección en la ficha no se cierra el pedido por chat. Pasa sobre
+    # todo con el cliente que se autorregistró por acá (gate_registro pide
+    # nombre, ciudad y correo, nunca dirección): puede cotizar y armar
+    # carrito, pero el cierre lo completa un asesor, que es quien carga la
+    # dirección en la ficha. Nunca se le pide la dirección por chat para
+    # rellenar el hueco — eso es justo lo que este cambio elimina.
+    direccion = _direccion_de_entrega(ctx)
+    if not direccion:
+        ctx.cliente.pedido_por_confirmar_hash = ""
+        ctx.cliente.pedido_por_confirmar_resumen = ""
+        ctx.backend.guardar_cliente(ctx.cliente)
+        return (
+            "El cliente no tiene dirección de entrega en su ficha, así que el "
+            "pedido NO se registró y ya se escaló a un asesor. Ya se le avisó "
+            "al cliente: no le pidas la dirección por chat ni prometas "
+            "registrarlo tú.",
+            _escalar_a_asesor(
+                ctx,
+                "pedido_sin_direccion",
+                MENSAJE_SIN_DIRECCION,
+                f"📋 {ctx.cliente.nombre or ctx.telefono} ({ctx.telefono}) quiere "
+                "cerrar un pedido y no tiene dirección de entrega en la ficha. "
+                "Cárgasela y termina el pedido con él.",
+            ),
+        )
+
     config = ctx.config
     numero = ctx.backend.siguiente_consecutivo(
         "PED", [p.pedido_id for p in ctx.backend.listar_pedidos()]
@@ -207,7 +301,7 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         cliente=ctx.cliente.nombre or ctx.telefono,
         canal=ctx.canal,
         destino=ctx.destino,
-        direccion_entrega=(entrada.direccion_entrega or ctx.cliente.direccion or "").strip(),
+        direccion_entrega=direccion,
         lineas=lineas,
         estado=EstadoPedido.PENDIENTE_PAGO,
         creado_en=ahora(),
@@ -274,13 +368,13 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
     # afirmativa queda en False y esto vuelve a mostrar el resumen en vez de
     # registrar. Si el carrito cambió desde el último resumen, el hash no
     # coincide y también se vuelve a pedir confirmación.
-    hash_actual = _hash_confirmacion(lineas, pedido.flete)
+    hash_actual = _hash_confirmacion(lineas, pedido.flete, direccion)
     confirmado = (
         ctx.cliente.pedido_por_confirmar_hash == hash_actual
         and ctx.ultima_entrada_afirmativa
     )
     if not confirmado:
-        resumen = _texto_resumen(config, lineas, pedido.flete)
+        resumen = _texto_resumen(config, lineas, pedido.flete, direccion)
         ctx.cliente.pedido_por_confirmar_hash = hash_actual
         ctx.cliente.pedido_por_confirmar_resumen = resumen
         ctx.backend.guardar_cliente(ctx.cliente)
@@ -292,11 +386,17 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
         # nunca el total ni preguntar nada; la venta se moría ahí y el
         # cliente terminaba preguntando "¿cuánto es?". Mismo criterio que el
         # comprobante en PDF y el link de pago, que ya salen por su cuenta.
-        pregunta = f"{resumen}\n¿Confirmo el pedido? Dígame sí para registrarlo."
+        # La pregunta cierra como cerraría un vendedor por teléfono. Antes
+        # decía "Dígame sí para registrarlo", que suena a formulario y no a
+        # una conversación: nadie en una llamada le exige a su cliente una
+        # palabra exacta. El sistema entiende la respuesta natural del cliente
+        # (ver `_confirmacion_natural` en main.py), así que la pregunta no
+        # tiene por qué dictarle cómo contestar.
+        pregunta = f"{resumen}\n¿Se lo dejo listo?"
         return (
-            "Ya se le envió al cliente el resumen con el total y la pregunta "
-            "de confirmación. NO repitas el detalle ni el total: solo espera a "
-            "que responda sí o no.",
+            "Ya se le envió al cliente el resumen con el total, la dirección "
+            "de entrega y la pregunta de cierre. NO repitas el detalle ni el "
+            "total: solo espera su respuesta.",
             [Mensaje(canal=ctx.canal, destino=ctx.destino, tipo="texto", texto=pregunta)],
         )
     ctx.cliente.pedido_por_confirmar_hash = ""
@@ -424,12 +524,14 @@ def _registrar_pedido(entrada: EntradaRegistrarPedido, ctx: Contexto):
             )
         )
 
+    # La dirección salió de la ficha, no del chat: al cliente ya se le mostró
+    # en el resumen que confirmó. Si dice que está mal, NO se le pide una
+    # corregida por chat — eso lo hace un asesor sobre la ficha.
     instruccion_direccion = (
-        f" Pásale este enlace para que confirme que el pin cayó en el lugar correcto: {mapa}. "
-        "Si dice que está mal, pídele la dirección corregida y vuelve a registrar."
-        if mapa else
-        " No tienes dirección registrada todavía: pídesela antes de que salga a ruta, "
-        "nunca la inventes ni la copies de otro pedido."
+        " El pedido va a la dirección registrada en su ficha, que ya viste en el "
+        "resumen. Si el cliente dice que esa dirección está mal o quiere otra, no "
+        "se la pidas ni la cambies: dile que un asesor se la corrige y que lo va a "
+        "contactar."
     )
 
     if config.pago == "wompi":
@@ -579,13 +681,15 @@ def herramientas() -> list[Herramienta]:
             descripcion=(
                 "Cierra la venta: registra el pedido y le manda al cliente el "
                 "comprobante en PDF con los datos de pago. Protocolo de DOS pasos: "
-                "la primera vez que la llamas para un pedido te devuelve el resumen "
-                "(productos, cantidades, total) SIN registrar nada — muéstraselo al "
-                "cliente tal cual y espera su confirmación. Solo cuando el cliente "
-                "diga que sí, vuelve a llamarla y ahí sí registra de verdad. Si "
-                "llamas de nuevo sin que el cliente haya confirmado, sigue "
-                "devolviendo el resumen, no registra. Toma el carrito guardado si "
-                "no le pasas items. Nunca calcules el total tú mismo."
+                "la primera vez que la llamas para un pedido le manda al cliente el "
+                "resumen (productos, cantidades, total y dirección de entrega) SIN "
+                "registrar nada — no lo repitas tú, solo espera su respuesta. Cuando "
+                "el cliente acepte, vuelve a llamarla y ahí sí registra de verdad. Si "
+                "llamas de nuevo sin que el cliente haya aceptado, sigue devolviendo "
+                "el resumen, no registra. Toma el carrito guardado si no le pasas "
+                "items. La dirección de entrega la pone el sistema desde la ficha del "
+                "cliente: no se la preguntes ni se la puedes cambiar. Nunca calcules "
+                "el total tú mismo."
             ),
             esquema=EntradaRegistrarPedido,
             ejecutar=_registrar_pedido,

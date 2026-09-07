@@ -20,7 +20,8 @@ def _ctx(config, cliente):
 
 
 def test_confirmar_dos_veces_no_crea_dos_pedidos(config):
-    cliente = Cliente(telefono="3009991111", chat_id="1", canal="telegram")
+    cliente = Cliente(telefono="3009991111", chat_id="1", canal="telegram",
+                     direccion="Cra 45 #12-30, Bogotá")
     ctx = _ctx(config, cliente)
     entrada = EntradaRegistrarPedido(items=[ItemPedido(default_code="BAL-NV-01", qty=2)])
 
@@ -38,7 +39,8 @@ def test_confirmar_dos_veces_no_crea_dos_pedidos(config):
 
 def test_cuatro_confirmaciones_seguidas_dejan_un_solo_pedido(config):
     """Reproduce el caso real: 4 "Sí" para lo mismo, un solo pedido al final."""
-    cliente = Cliente(telefono="3009992222", chat_id="2", canal="telegram")
+    cliente = Cliente(telefono="3009992222", chat_id="2", canal="telegram",
+                     direccion="Cra 45 #12-30, Bogotá")
     ctx = _ctx(config, cliente)
     entrada = EntradaRegistrarPedido(items=[
         ItemPedido(default_code="BAL-NV-01", qty=2),
@@ -62,7 +64,8 @@ def test_pedido_con_lineas_distintas_si_se_registra_aparte(config):
     # Un pedido genuinamente distinto (otras referencias/cantidades) del
     # mismo cliente no debe bloquearse — el candado es por contenido, no por
     # cliente.
-    cliente = Cliente(telefono="3009993333", chat_id="3", canal="telegram")
+    cliente = Cliente(telefono="3009993333", chat_id="3", canal="telegram",
+                     direccion="Cra 45 #12-30, Bogotá")
     ctx = _ctx(config, cliente)
 
     confirmar_pedido(

@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field as dataclass_field
 from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Request, status
@@ -58,6 +59,12 @@ from .flujo import (
 )
 from .inventario import inferir_vehiculo
 from .herramientas import todas as todas_las_herramientas
+from .herramientas.pedidos import (
+    MENSAJE_DIRECCION_A_CORREGIR,
+    EntradaRegistrarPedido,
+    _escalar_a_asesor,
+    _registrar_pedido,
+)
 from .herramientas.perfil import obtener_perfil, tocar_perfil
 from .herramientas.registro import Contexto
 from .ia.agente import Agente, MemoriaConversaciones
@@ -863,6 +870,239 @@ def _avisos_del_turno(contexto: Contexto, resultado: "ResultadoAgente") -> list[
     return contexto.avisos + resultado.adjuntos
 
 
+async def _entregar_avisos(avisos: list[Mensaje], cliente: Cliente, registro) -> bool:
+    """Manda los mensajes del turno por el notificador y verifica que n8n los
+    haya aceptado. Devuelve True si salieron todos.
+
+    `enviar_todos` siempre devolvió cuántos aceptó n8n y NADIE leía ese número:
+    si el webhook estaba caído o mal configurado, el comprobante en PDF y el
+    link de pago se perdían en silencio mientras el bot le decía al cliente que
+    ya se los había enviado. Un fallo acá deja evento de escalamiento y log de
+    error — es una venta que quedó a medias, no un detalle cosmético."""
+    if not avisos:
+        return True
+    if not _notificador:
+        log.error(
+            "Hay %d mensajes para el cliente (comprobantes, links de pago) y "
+            "N8N_NOTIFICAR_URL no está configurada: no van a salir.", len(avisos),
+        )
+        registro.emitir_de_cliente(
+            TipoEvento.ESCALAMIENTO_HUMANO, cliente, actor="sistema",
+            metadata={"motivo": "notificador_no_configurado", "mensajes": len(avisos)},
+        )
+        return False
+
+    entregados = await _notificador.enviar_todos(avisos)
+    if entregados == len(avisos):
+        return True
+
+    documentos = sum(1 for a in avisos if getattr(a, "tipo", "") == "documento")
+    log.error(
+        "n8n solo aceptó %d de %d mensajes del cliente %s (%d eran documentos). "
+        "Revisa que N8N_NOTIFICAR_URL apunte al flujo '02 — Enviar mensaje', que "
+        "es el que entrega PDFs.",
+        entregados, len(avisos), cliente.telefono or "sin teléfono", documentos,
+    )
+    registro.emitir_de_cliente(
+        TipoEvento.ESCALAMIENTO_HUMANO, cliente, actor="sistema",
+        metadata={
+            "motivo": "entrega_fallida_n8n",
+            "enviados": entregados,
+            "esperados": len(avisos),
+            "documentos": documentos,
+        },
+    )
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Cierre de pedido determinista
+# ---------------------------------------------------------------------------
+#
+# El bug: con un resumen de pedido pendiente, cerrar la venta dependía de que
+# el modelo volviera a llamar `registrar_pedido`. Cuando el rotador cae a modo
+# degradado (proveedores gratuitos agotados) o el modelo simplemente responde
+# "listo, registrando su pedido" sin llamar la herramienta, el cliente decía
+# que sí y no pasaba nada: ni pedido, ni comprobante, ni link de pago. La
+# decisión de cerrar la venta sale de las manos del modelo y se toma acá,
+# antes del agente, con el carrito persistido como fuente de verdad.
+#
+# Lo que NO se vuelve mecánico es la conversación: el bot no le exige al
+# cliente la palabra "sí" (ver la pregunta de cierre en herramientas/
+# pedidos.py). Se acepta cómo se cierra un pedido de verdad por teléfono
+# —"listo", "hágale", "de una", "eso"— y cualquier respuesta que no sea un
+# cierre limpio se le pasa al agente, que sí sabe conversar.
+
+# Afirmaciones de cierre que `interpretar_si_no` no cubre (su lista está
+# pensada para "¿es usted cliente nuevo?", no para "¿se lo dejo listo?").
+_SI_DE_CIERRE = frozenset({
+    "hagale", "hagale pues", "hagale entonces", "eso", "eso si", "eso es",
+    "cerremos", "cierralo", "cierrelo", "cierra", "registralo", "registrelo",
+    "hazlo", "hagalo", "perfecto", "va", "vamos", "vaya pues", "de once",
+    "me sirve", "asi esta bien", "asi es", "todo bien", "quedamos asi",
+})
+
+# Negativas de cierre: no cancelan el carrito, solo la confirmación pendiente.
+_NO_DE_CIERRE = frozenset({
+    "todavia no", "aun no", "espere", "esperemos", "ahorita no", "ahora no",
+    "mas tarde", "luego", "despues", "no por ahora", "no todavia",
+    "dejame pensarlo", "dejeme pensarlo", "lo pienso", "no aun",
+})
+
+# Si el mensaje trae cualquiera de estas, no es un cierre limpio: el cliente
+# está matizando ("sí, pero ponme 5"). Un "sí" así NO puede disparar el
+# registro — el carrito todavía tiene lo viejo, así que registraría lo que el
+# cliente acaba de cambiar de opinión sobre. Va al agente.
+_MATICES = (
+    "pero", "mejor", "cambia", "cambie", "cambio", "cambiar", "modifica",
+    "quita", "quitar", "saca", "agrega", "agregar", "anade", "anadir",
+    "suma", "aparte", "tambien", "ademas", "en vez", "en lugar", "solo que",
+    "aunque", "primero",
+)
+
+# El cliente dice que la dirección que tenemos no sirve. No se le pide una
+# nueva por chat (la ficha solo la toca personal interno): se deriva a un
+# asesor y el cierre en curso se cancela.
+_DIRECCION_A_CORREGIR = (
+    "direccion esta mal", "direccion mal", "direccion equivocada",
+    "direccion incorrecta", "direccion errada", "direccion no es",
+    "esa no es mi direccion", "esa direccion no", "no es esa direccion",
+    "otra direccion", "direccion es otra", "direccion nueva",
+    "nueva direccion", "cambiar la direccion", "cambiar de direccion",
+    "cambiar mi direccion", "cambia la direccion", "cambiar direccion",
+    "actualizar la direccion", "actualizar mi direccion", "me mude",
+    "ya no vivo", "ya no estamos en", "no despachen a",
+)
+
+
+def _pide_corregir_direccion(texto: str) -> bool:
+    bajo = _sin_tildes(texto or "")
+    return any(frase in bajo for frase in _DIRECCION_A_CORREGIR)
+
+
+def _confirmacion_natural(texto: str) -> bool | None:
+    """¿El cliente cerró el pedido, lo frenó, o dijo otra cosa?
+
+    True = cierra, False = no cierra (pero el carrito se conserva), None = no
+    es una respuesta de cierre limpia y la maneja el agente.
+
+    Deliberadamente conservador: ante la duda devuelve None. Un falso None
+    cuesta un turno de conversación; un falso True crea un pedido que el
+    cliente no pidió."""
+    n = _sin_tildes(texto or "").strip()
+    n = re.sub(r"[^a-z0-9\s]", " ", n)
+    n = re.sub(r"\s+", " ", n).strip()
+    if not n:
+        return None
+    # Un matiz descarta el cierre determinista aunque empiece por "sí".
+    if any(re.search(rf"\b{m}\b", n) for m in _MATICES):
+        return None
+    if n in _NO_DE_CIERRE:
+        return False
+    if n in _SI_DE_CIERRE:
+        return True
+    # Más de unas pocas palabras ya no es un "listo" suelto: es una frase con
+    # contenido propio que merece que el agente la lea.
+    if len(n.split()) > 4:
+        return None
+    return interpretar_si_no(texto)
+
+
+@dataclass
+class _CierreInterceptado:
+    """Resultado de resolver el cierre sin pasar por el modelo."""
+
+    texto: str
+    avisos: list[Mensaje] = dataclass_field(default_factory=list)
+    # True solo si en este turno se creó el pedido de verdad y salió su
+    # comprobante en PDF — lo que permite corregir el mensaje al cliente si la
+    # entrega a n8n falla (ver `_entregar_avisos`).
+    comprobante: bool = False
+
+
+def _interceptar_cierre_pedido(
+    backend, cliente: Cliente, texto: str, registro,
+) -> _CierreInterceptado | None:
+    """Resuelve el turno sin el agente cuando hay un resumen pendiente y el
+    cliente respondió de forma inequívoca. Devuelve None para que el turno
+    siga su curso normal hacia el agente."""
+    if not cliente.pedido_por_confirmar_hash or not cliente.telefono:
+        return None
+
+    contexto = Contexto(
+        config=_config, backend=backend, cliente=cliente, registro=registro
+    )
+
+    def _olvidar_pendiente() -> None:
+        cliente.pedido_por_confirmar_hash = ""
+        cliente.pedido_por_confirmar_resumen = ""
+        backend.guardar_cliente(cliente)
+
+    if _pide_corregir_direccion(texto):
+        _olvidar_pendiente()
+        avisos = _escalar_a_asesor(
+            contexto,
+            "direccion_a_corregir",
+            MENSAJE_DIRECCION_A_CORREGIR,
+            f"📍 {cliente.nombre or cliente.telefono} ({cliente.telefono}) dice que "
+            "la dirección de su ficha está mal. El pedido quedó SIN registrar: "
+            "corrige la ficha y ciérralo tú con él.",
+        )
+        return _CierreInterceptado(texto=MENSAJE_DIRECCION_A_CORREGIR, avisos=avisos)
+
+    decision = _confirmacion_natural(texto)
+    if decision is None:
+        # No es un sí/no limpio: el cliente está diciendo otra cosa (cambiar
+        # cantidades, preguntar algo). El resumen mostrado deja de valer para
+        # que un "sí" posterior no lo reviva, y el agente sigue el turno.
+        _olvidar_pendiente()
+        return None
+
+    if decision is False:
+        _olvidar_pendiente()
+        return _CierreInterceptado(
+            texto=(
+                "Listo, no lo registro por ahora. Le dejo el pedido guardado tal "
+                "como está; cuando quiera se lo cierro."
+            )
+        )
+
+    carrito = backend.leer_carrito(cliente.telefono)
+    if carrito.vacio:
+        _olvidar_pendiente()
+        return None
+
+    contexto.ultima_entrada_afirmativa = True
+    resultado = _registrar_pedido(EntradaRegistrarPedido(), contexto)
+    if not isinstance(resultado, tuple):
+        # Casos que necesitan conversación de verdad (no alcanzó el stock, ya
+        # existía un pedido igual): el texto que devuelve la herramienta está
+        # escrito para el modelo, no para el cliente. Se deja correr al agente
+        # con la herramienta a la mano.
+        return None
+
+    _, salientes = resultado
+    salientes = list(salientes) + contexto.avisos
+    hubo_comprobante = any(getattr(m, "tipo", "") == "documento" for m in salientes)
+    if hubo_comprobante:
+        texto_cliente = (
+            "¡Listo! Ya le quedó registrado el pedido y le acabo de enviar el "
+            "comprobante con los datos de pago."
+        )
+    else:
+        # El pedido no se creó: o el carrito cambió y `registrar_pedido` volvió
+        # a mandar el resumen, o se escaló por falta de dirección. En los dos
+        # casos el mensaje correcto para el cliente ya viene en los salientes.
+        propios = [
+            m.texto for m in salientes
+            if m.tipo == "texto" and m.destino == contexto.destino and m.texto
+        ]
+        texto_cliente = "\n".join(propios) or "Déjeme revisar eso y le confirmo."
+    return _CierreInterceptado(
+        texto=texto_cliente, avisos=salientes, comprobante=hubo_comprobante
+    )
+
+
 def _abrir_conversacion_si_hace_falta(cliente: Cliente, config: Config) -> bool:
     """Asigna un `conversacion_id` nuevo si esta es una gestión distinta.
 
@@ -1004,6 +1244,45 @@ async def chat(
     cliente.ultimo_contacto = ahora()
     backend.guardar_cliente(cliente)
 
+    identidad = cliente.identidad if cliente.identificado else (body.chat_id or body.canal)
+
+    # Cierre de pedido determinista: si hay un resumen esperando respuesta y el
+    # cliente contestó de forma inequívoca, el pedido se registra (o se frena)
+    # ACÁ, sin depender de que el modelo llame la herramienta. Va después de
+    # todos los gates —un cliente sin consentimiento o sin KYC no puede cerrar
+    # nada— y antes del agente. Ver `_interceptar_cierre_pedido`.
+    cierre = _interceptar_cierre_pedido(backend, cliente, body.texto or "", registro)
+    if cierre is not None:
+        backend.guardar_cliente(cliente)
+        # Los mensajes reales (comprobante en PDF, link de pago, aviso al
+        # vendedor) salen por el notificador, igual que en el camino normal —
+        # y si n8n no los acepta se escala, en vez de dejar al cliente creyendo
+        # que le llegó un comprobante que nunca salió.
+        entregado = await _entregar_avisos(cierre.avisos, cliente, registro)
+        if not entregado and cierre.comprobante:
+            # El pedido SÍ quedó registrado, pero el comprobante no salió. No
+            # se le puede decir al cliente que ya lo tiene.
+            cierre.texto = (
+                "Ya le quedó registrado el pedido, pero tuve un problema "
+                "enviándole el comprobante. Un asesor se lo hace llegar en un "
+                "momento con los datos de pago."
+            )
+        # El agente no corrió este turno, así que su memoria no se entera de
+        # nada. Sin esto, el turno siguiente el modelo no sabe que el pedido ya
+        # quedó registrado y vuelve a ofrecer el resumen.
+        _memoria.agregar(identidad, "user", body.texto or "")
+        _memoria.agregar(identidad, "assistant", cierre.texto)
+        registro.emitir_de_cliente(
+            TipoEvento.RESPUESTA_ENVIADA, cliente, actor="sistema",
+            metadata={"texto": recortar(cierre.texto), "cierre_determinista": True},
+        )
+        tocar_perfil(backend, cliente)
+        return SalidaChat(
+            respuesta=para_canal(cierre.texto, cliente.canal),
+            pedir_telefono=False,
+            ms=int((time.monotonic() - t0) * 1000),
+        )
+
     # Cargar el carrito y el perfil (Fase 4: memoria dinámica) para el sistema
     carrito = backend.leer_carrito(telefono) if telefono else Carrito(telefono="")
     perfil = obtener_perfil(backend, cliente.id_cliente) if cliente.id_cliente else None
@@ -1014,8 +1293,6 @@ async def chat(
     # que registrar_pedido usa para exigir un "sí" determinista antes de
     # convertir el resumen mostrado en un pedido real (ver herramientas/pedidos.py).
     contexto.ultima_entrada_afirmativa = interpretar_si_no(body.texto or "") is True
-
-    identidad = cliente.identidad if cliente.identificado else (body.chat_id or body.canal)
 
     resultado = await _agente.responder(
         identidad=identidad,
@@ -1054,8 +1331,7 @@ async def chat(
 
     tocar_perfil(backend, cliente)
 
-    if avisos and _notificador:
-        await _notificador.enviar_todos(avisos)
+    await _entregar_avisos(avisos, cliente, registro)
 
     # Si vino una foto y hay pedido pendiente, procesarla como comprobante.
     # PERO: con PAGO=wompi la verdad del pago es el webhook firmado del banco,

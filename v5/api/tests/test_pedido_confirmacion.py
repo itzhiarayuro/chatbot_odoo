@@ -15,7 +15,8 @@ from ..modelos import Cliente
 
 
 def _ctx(config, cliente=None):
-    cliente = cliente or Cliente(telefono="3008880001", chat_id="1", canal="telegram")
+    cliente = cliente or Cliente(telefono="3008880001", chat_id="1", canal="telegram",
+                                 direccion="Cra 45 #12-30, Bogotá")
     return Contexto(config=config, backend=BackendMemoria(), cliente=cliente)
 
 
@@ -40,7 +41,7 @@ def test_primera_llamada_solo_muestra_resumen_no_registra(config):
 
     al_cliente = _texto_al_cliente(resultado)
     assert "2" in al_cliente  # la cantidad pedida sí aparece en el resumen
-    assert "confirmo" in al_cliente.lower()
+    assert "se lo dejo listo" in al_cliente.lower()
     assert ctx.backend.listar_pedidos() == []
     assert ctx.cliente.pedido_por_confirmar_hash != ""
 
@@ -58,7 +59,7 @@ def test_resumen_sale_como_mensaje_propio_no_depende_del_modelo(config):
     assert len(mensajes) == 1
     assert mensajes[0].tipo == "texto"
     assert mensajes[0].destino == ctx.destino
-    assert "confirmo" in mensajes[0].texto.lower()
+    assert "se lo dejo listo" in mensajes[0].texto.lower()
     # El total va en el mensaje al cliente, no en la instrucción al modelo.
     assert "total" in mensajes[0].texto.lower()
     assert "no repitas" in texto_para_el_modelo.lower()
@@ -88,7 +89,7 @@ def test_pregunta_no_confirma_no_registra(config):
     ctx.ultima_entrada_afirmativa = False  # "¿cuánto es?"
     resultado = _registrar_pedido(entrada, ctx)
 
-    assert "confirmo" in _texto_al_cliente(resultado).lower()
+    assert "se lo dejo listo" in _texto_al_cliente(resultado).lower()
     assert ctx.backend.listar_pedidos() == []
 
 
@@ -104,7 +105,7 @@ def test_cambiar_cantidad_entre_turnos_invalida_snapshot_y_repide_confirmacion(c
     # confirmación en vez de registrar 5 unidades con un "sí" que era para 2.
     resultado = _registrar_pedido(entrada_2, ctx)
 
-    assert "confirmo" in _texto_al_cliente(resultado).lower()
+    assert "se lo dejo listo" in _texto_al_cliente(resultado).lower()
     assert ctx.backend.listar_pedidos() == []
 
     # Ahora sí confirma el nuevo resumen (5 unidades).

@@ -492,3 +492,25 @@ curl -X POST "https://TU-URL/stock/sync?api_key=TU_API_TOKEN" \
 
 Si los tres responden bien, el servicio está listo para conectar n8n y
 Telegram/WhatsApp por encima (ver `README.md`, sección "Flujos n8n").
+
+### `N8N_NOTIFICAR_URL` tiene que apuntar al flujo que entrega PDFs
+
+Es la variable por la que salen los mensajes que la API genera sola: el
+comprobante del pedido, el link de pago y la factura. **Debe apuntar al webhook
+del flujo `02 — Enviar mensaje` (`.../webhook/enviar-mensaje-v5`)**, que es el
+que hace el switch Telegram/WhatsApp y sabe mandar `archivo_b64` como
+documento. Apuntada a cualquier otro flujo, los mensajes de texto pueden salir
+y los PDFs no — el cliente recibe "ya le envié el comprobante" y nunca le
+llega nada.
+
+Verificación rápida tras desplegar:
+
+```bash
+gcloud run services describe TU-SERVICIO --region TU-REGION \
+  --format='value(spec.template.spec.containers[0].env)' | tr ',' '\n' | grep N8N_NOTIFICAR
+```
+
+Un fallo de entrega ya no pasa en silencio: la API compara cuántos mensajes
+aceptó n8n contra cuántos mandó y, si no cuadran, deja un `ESCALAMIENTO_HUMANO`
+con motivo `entrega_fallida_n8n` y un `log.error` con cuántos eran documentos.
+Si ese evento aparece en `/analitica/*`, la causa casi siempre es esta variable.

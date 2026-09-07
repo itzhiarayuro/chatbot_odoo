@@ -108,7 +108,8 @@ async def test_recorrido_completo_reconstruye_conversacion_y_atribuye(config, ba
     ))
 
     cliente = Cliente(telefono=telefono, canal="telegram", id_cliente="CLI-TEST",
-                       conversacion_id="conv-recorrido-1")
+                       conversacion_id="conv-recorrido-1",
+                       direccion="Cra 45 #12-30, Bogotá")
     # main.py guarda el cliente (con su conversacion_id) al final de cada
     # turno — la atribución lee ESTO, no los eventos, para saber a qué
     # conversación pertenece la venta (ver el porqué en atribucion.py).

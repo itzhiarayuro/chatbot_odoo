@@ -19,7 +19,8 @@ def _backend_con_producto():
 
 
 def _ctx_con_carrito(backend, config, correo=""):
-    cliente = Cliente(telefono="3000000123", chat_id="1", canal="telegram", correo=correo)
+    cliente = Cliente(telefono="3000000123", chat_id="1", canal="telegram", correo=correo,
+                      direccion="Cra 45 #12-30, Bogotá")
     return Contexto(config=config, backend=backend, cliente=cliente)
 
 
@@ -144,7 +145,7 @@ async def test_verificar_envia_factura_por_correo_si_cliente_tiene_correo(config
 
     backend = _backend_con_producto()
     cliente = Cliente(telefono="3000000123", chat_id="1", canal="telegram",
-                      correo="cliente@gmail.com")
+                      correo="cliente@gmail.com", direccion="Cra 45 #12-30, Bogotá")
     backend.guardar_cliente(cliente)
     ctx = _ctx_con_carrito(backend, config, correo="cliente@gmail.com")
     confirmar_pedido(

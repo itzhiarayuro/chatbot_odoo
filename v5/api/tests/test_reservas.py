@@ -21,7 +21,8 @@ def _backend_con_producto(stock=10):
 
 def test_registrar_pedido_fija_reserva_segun_config(config):
     backend = _backend_con_producto()
-    cliente = Cliente(telefono="3000000123", chat_id="1", canal="telegram")
+    cliente = Cliente(telefono="3000000123", chat_id="1", canal="telegram",
+                      direccion="Cra 45 #12-30, Bogotá")
     ctx = Contexto(config=config, backend=backend, cliente=cliente)
 
     confirmar_pedido(

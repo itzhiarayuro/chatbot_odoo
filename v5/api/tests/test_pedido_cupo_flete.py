@@ -14,7 +14,8 @@ def _ctx(config, cliente):
 def test_credito_supera_cupo_no_registra_y_menciona_cartera(config):
     # BAL-NV-01 lista 320; con flete el total supera un cupo de 200.
     cliente = Cliente(telefono="3009990001", chat_id="1", canal="telegram",
-                      tipo=TipoCliente.CREDITO, cupo_credito=200)
+                      tipo=TipoCliente.CREDITO, cupo_credito=200,
+                      direccion="Cra 45 #12-30, Bogotá")
     ctx = _ctx(config, cliente)
 
     resultado = _registrar_pedido(
@@ -28,7 +29,8 @@ def test_credito_supera_cupo_no_registra_y_menciona_cartera(config):
 
 def test_credito_dentro_del_cupo_si_registra(config):
     cliente = Cliente(telefono="3009990002", chat_id="1", canal="telegram",
-                      tipo=TipoCliente.CREDITO, cupo_credito=5_000_000)
+                      tipo=TipoCliente.CREDITO, cupo_credito=5_000_000,
+                      direccion="Cra 45 #12-30, Bogotá")
     ctx = _ctx(config, cliente)
 
     resultado = confirmar_pedido(
@@ -41,7 +43,8 @@ def test_credito_dentro_del_cupo_si_registra(config):
 
 def test_flete_se_suma_al_total(config):
     cliente = Cliente(telefono="3009990003", chat_id="1", canal="telegram",
-                      tipo=TipoCliente.CONTADO)
+                      tipo=TipoCliente.CONTADO,
+                      direccion="Cra 45 #12-30, Bogotá")
     ctx = _ctx(config, cliente)
 
     confirmar_pedido(
@@ -96,7 +99,8 @@ def test_el_cupo_cuenta_lo_ya_comprometido_en_otros_pedidos(config):
     la validación de cupo, y no probaría lo que se quiere probar acá."""
     backend = BackendMemoria()
     cliente = Cliente(telefono="3009990099", chat_id="1", canal="telegram",
-                      tipo=TipoCliente.CREDITO, cupo_credito=350)
+                      tipo=TipoCliente.CREDITO, cupo_credito=350,
+                      direccion="Cra 45 #12-30, Bogotá")
     ctx = Contexto(config=config, backend=backend, cliente=cliente)
 
     primero = confirmar_pedido(
