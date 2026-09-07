@@ -34,6 +34,10 @@ MAX_RESULTADOS = 5
 # _cabeza_cacheada) no es lo que el cliente nombró. No es exclusión: queda por
 # debajo de las piezas correctas, pero sigue disponible si no hay nada mejor.
 PENALIZACION_OTRA_PIEZA = 0.5
+# Cuántas piezas correctas tienen que aparecer para dejar de entregar las que
+# solo nombran la pieza de refilón. Es el máximo que el bot muestra por
+# mensaje: con tres correas de verdad, la polea sobra.
+MIN_PIEZAS_CORRECTAS = 3
 
 # Línea propia del negocio: se identifica por el campo `marca` (lo que Odoo
 # resuelve vía x_marca_texto — ver ítem #Q5), NUNCA por el texto del nombre —
@@ -97,6 +101,26 @@ def _cabeza_cacheada(name: str) -> str:
     ofrecieron, como si fueran opciones de correa, un tensor y una polea."""
     toks = _tokens(name)
     return toks[0] if toks else ""
+
+
+def _cabeza_coincide(name: str, palabras_consulta) -> bool:
+    """¿La pieza que nombra el producto es la que pidió el cliente?
+
+    Compara solo la CABEZA (ver _cabeza_cacheada) contra las palabras de la
+    consulta, exacta o difusa (mismo umbral 0.8 del puntuador, para que
+    "correas" case con "correa"). Un producto sin cabeza legible se da por
+    bueno: no hay evidencia de que sea otra pieza."""
+    cabeza = _cabeza_cacheada(name)
+    if not cabeza:
+        return True
+    if cabeza in palabras_consulta:
+        return True
+    for palabra in palabras_consulta:
+        if min(len(palabra), len(cabeza)) < 0.667 * max(len(palabra), len(cabeza)):
+            continue
+        if Indel.normalized_similarity(palabra, cabeza) >= 0.8:
+            return True
+    return False
 
 
 def _construir_puntuador(consulta: str, *, incluir_similitud_global: bool = True):
@@ -173,17 +197,8 @@ def _construir_puntuador(consulta: str, *, incluir_similitud_global: bool = True
         # reales en stock, estas caen por debajo y no entran a los tres que se
         # muestran. Solo aplica cuando la cabeza del producto es conocida y
         # ninguna palabra de la consulta la nombra, ni exacta ni difusa.
-        cabeza = _cabeza_cacheada(producto.name)
-        if cabeza and cabeza not in palabras_q:
-            parecida = False
-            for palabra in palabras_q:
-                if min(len(palabra), len(cabeza)) < 0.667 * max(len(palabra), len(cabeza)):
-                    continue
-                if Indel.normalized_similarity(palabra, cabeza) >= 0.8:
-                    parecida = True
-                    break
-            if not parecida:
-                cobertura *= PENALIZACION_OTRA_PIEZA
+        if not _cabeza_coincide(producto.name, palabras_q):
+            cobertura *= PENALIZACION_OTRA_PIEZA
 
         if not incluir_similitud_global:
             return cobertura
@@ -452,7 +467,27 @@ def buscar(backend: Backend, consulta: str,
         cerca = [(s, p) for s, p in cerca if s >= UMBRAL_CORTESIA]
         filtrados = sorted(cerca, key=lambda x: x[0], reverse=True)
     filtrados.sort(key=lambda x: (-x[0], -x[1].disponible))
-    return [p for _, p in filtrados[:limite]], exacto
+    resultado = [p for _, p in filtrados[:limite]]
+
+    # Si ya hay suficientes productos que SON la pieza pedida, los que solo la
+    # nombran de refilón ("POLEA CORREA", "TENSOR CORREA" contra "correa") no
+    # se le entregan al modelo. Degradarlos en el puntaje no basta: la regla de
+    # "máximo tres por mensaje" vive en el prompt, y el modelo ya demostró en
+    # vivo que elige mal cuáles — le ofreció al cliente un tensor y una polea
+    # como si fueran opciones de correa.
+    #
+    # El corte es MIN_PIEZAS_CORRECTAS, no "si hay al menos una": la cabeza es
+    # una heurística y en este catálogo falla a veces (las pastillas de freno
+    # están cargadas como "ANTIRUIDO ... PASTILLA", cabeza "antiruido"). Con
+    # pocos aciertos de cabeza puede ser la heurística fallando, no el
+    # catálogo, y ahí se prefiere mostrar de más antes que esconder lo que sí
+    # existe. Los sinónimos ya cubren ese caso concreto (ver NEGOCIO_SINONIMOS).
+    palabras_q = _tokens(consulta)
+    if palabras_q:
+        correctos = [p for p in resultado if _cabeza_coincide(p.name, palabras_q)]
+        if len(correctos) >= MIN_PIEZAS_CORRECTAS:
+            return correctos, exacto
+    return resultado, exacto
 
 
 def es_marca_propia(producto: Producto) -> bool:

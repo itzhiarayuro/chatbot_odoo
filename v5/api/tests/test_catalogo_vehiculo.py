@@ -646,10 +646,10 @@ def test_correa_rankea_correas_sobre_poleas_y_tensores(config):
     grupos = parsear_sinonimos(config.negocio_sinonimos)
     res, _ = buscar(_backend_correas_aveo(), "correa", modelo="Aveo",
                     grupos_sinonimos=grupos, consulta_original="correa")
-    # Los tres primeros —lo único que el bot muestra— son correas de verdad.
-    assert all(p.name.startswith("CORREA") for p in res[:3]), [p.name for p in res[:3]]
-    # La polea no desaparece del catálogo, pero queda de última.
-    assert res[-1].default_code == "POL-001"
+    # Con tres correas de verdad, la polea NO se le entrega al modelo: no
+    # puede ofrecerla como si fuera una opción de correa.
+    assert all(p.name.startswith("CORREA") for p in res), [p.name for p in res]
+    assert "POL-001" not in [p.default_code for p in res]
 
 
 def test_pedir_polea_si_devuelve_la_polea(config):
@@ -659,3 +659,23 @@ def test_pedir_polea_si_devuelve_la_polea(config):
     res, _ = buscar(_backend_correas_aveo(), "polea", modelo="Aveo",
                     grupos_sinonimos=grupos, consulta_original="polea")
     assert res[0].default_code == "POL-001"
+
+
+def test_con_pocas_correas_no_se_esconde_la_polea(config):
+    """La cabeza es una heurística y en el catálogo real falla a veces. Con
+    menos de tres aciertos puede estar fallando ella, no el catálogo: ahí se
+    prefiere mostrar de más antes que dejar al cliente sin nada."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(default_code="96417177+", name="CORREA REP. AVEO/OPTRA 1.4",
+                 marca="GTI", list_price=47970, stock_real=50, modelo="Aveo"),
+        Producto(default_code="POL-001", name="POLEA CORREA ALT. AVEO 1.4",
+                 marca="IDEAL", list_price=16650, stock_real=20, modelo="Aveo"),
+    ])
+    grupos = parsear_sinonimos(config.negocio_sinonimos)
+    res, _ = buscar(backend, "correa", modelo="Aveo",
+                    grupos_sinonimos=grupos, consulta_original="correa")
+    refs = [p.default_code for p in res]
+    assert "POL-001" in refs
+    # Pero la correa de verdad sigue primero.
+    assert refs[0] == "96417177+"
