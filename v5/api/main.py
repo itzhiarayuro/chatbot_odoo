@@ -77,6 +77,8 @@ from .pagos.wompi import pedido_id_desde_referencia, validar_evento
 from .panel import PANEL_HTML
 from .panel_config import PANEL_CONFIG_HTML
 from .secretos import guardar_config_mutable
+from .vigilante import obtener_bitacora
+from .vigilante.tick import ejecutar_tick
 
 log = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s — %(message)s")
@@ -1838,6 +1840,48 @@ async def reservas_tick(
         log.info("tick reservas: %d avisos, %d enviados", len(mensajes), enviados)
 
     return {"ok": True, "avisos": len(mensajes)}
+
+
+# ---------------------------------------------------------------------------
+# /vigilante — Fase 1: solo detección. VIGILANTE_MODO=apagado por defecto,
+# nunca "auto". Ver api/vigilante/ y docs/adr/ cuando se registre la ADR.
+# ---------------------------------------------------------------------------
+
+
+@app.post("/vigilante/tick", tags=["sistema"])
+async def vigilante_tick(
+    _body: dict | None = None,
+    x_api_key: str | None = Header(default=None),
+):
+    """Cloud Scheduler lo llama cada minuto, igual que /logistica/tick y
+    /reservas/tick. En VIGILANTE_MODO=apagado (default) no lee ni escribe
+    nada. En "observa" detecta incidentes y los guarda — no ejecuta ninguna
+    acción, esa es la Capa 2 y todavía no existe."""
+    _verificar_token(x_api_key)
+
+    almacen_eventos = obtener_registro_eventos().almacen
+    bitacora = obtener_bitacora()
+    estado_salud = _agente.rotador.estado_salud()
+
+    incidentes = ejecutar_tick(_config.vigilante_modo, almacen_eventos, bitacora, estado_salud)
+    return {"ok": True, "modo": _config.vigilante_modo, "incidentes": len(incidentes)}
+
+
+@app.get("/vigilante/incidentes", tags=["sistema"])
+async def vigilante_incidentes(x_api_key: str | None = Header(default=None)):
+    _verificar_token_analitica(x_api_key)
+    return [i.model_dump(mode="json") for i in obtener_bitacora().listar_abiertos()]
+
+
+@app.post("/vigilante/incidentes/{incidente_id}/resolver", tags=["sistema"])
+async def vigilante_resolver_incidente(
+    incidente_id: str, x_api_key: str | None = Header(default=None),
+):
+    _verificar_token_analitica(x_api_key)
+    resuelto = obtener_bitacora().resolver(incidente_id)
+    if not resuelto:
+        raise HTTPException(status_code=404, detail="Incidente no encontrado")
+    return resuelto.model_dump(mode="json")
 
 
 # ---------------------------------------------------------------------------
