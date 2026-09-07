@@ -135,6 +135,23 @@ class Config:
     vigilante_modo: str = field(
         default_factory=lambda: _txt("VIGILANTE_MODO", "apagado").lower()
     )
+    # Bot de Telegram DEDICADO a las alertas del Vigilante (no el que habla
+    # con clientes). A propósito por fuera de N8N_NOTIFICAR_URL: si n8n es
+    # justo lo que está fallando (ver Regla.ENTREGA_FALLIDA_N8N), avisar por
+    # el mismo camino roto no avisa nada. Se llama directo a la API de
+    # Telegram — una dependencia menos entre el incidente y el aviso.
+    vigilante_alerta_telegram_token: str = field(
+        default_factory=lambda: _txt("VIGILANTE_ALERTA_TELEGRAM_TOKEN", "")
+    )
+    vigilante_alerta_telegram_chat_id: str = field(
+        default_factory=lambda: _txt("VIGILANTE_ALERTA_TELEGRAM_CHAT_ID", "")
+    )
+    # Tope de la Capa 2: al llegar acá el circuito se abre y deja de alertar
+    # automático hasta el próximo redeploy — más allá de esto, algo se está
+    # cayendo en cadena y seguir avisando uno por uno ya no ayuda.
+    vigilante_max_alertas_hora: int = field(
+        default_factory=lambda: int(_num("VIGILANTE_MAX_ALERTAS_HORA", 5))
+    )
     # Cuánto silencio corta una conversación y abre otra. Es para agrupar los
     # eventos de una misma gestión comercial — nada que ver con la ventana de
     # 24 h de WhatsApp (`whatsapp_ventana_horas`), que es una regla de Meta.
