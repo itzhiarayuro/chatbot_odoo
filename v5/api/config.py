@@ -319,6 +319,19 @@ class Config:
     ia_temperatura: float = field(default_factory=lambda: _num("IA_TEMPERATURA", 0.6))
     ia_max_tokens: int = field(default_factory=lambda: int(_num("IA_MAX_TOKENS", 900)))
     ia_timeout_s: float = field(default_factory=lambda: _num("IA_TIMEOUT_S", 30))
+    # Techo de tiempo para TODA la rotación de proveedores, no por llamada.
+    # El nodo HTTP de n8n que llama /chat (n8n/v2/01 — Canal de entrada.json)
+    # espera como máximo 60s. Sin este techo, con varios proveedores en
+    # IA_ORDEN cada uno puede agotar sus 30s completos (timeout, 429, 5xx)
+    # antes de rotar, y el último intento sin herramientas recorre todos otra
+    # vez: el peor caso supera con holgura los 60s de n8n. n8n se rinde y no
+    # reenvía nada al cliente, aunque el bot sí termine componiendo una
+    # respuesta — le llega tarde a nadie. 40s deja margen para el
+    # procesamiento local (eventos, correctores de texto) antes de que la
+    # respuesta salga del proceso.
+    ia_presupuesto_total_s: float = field(
+        default_factory=lambda: _num("IA_PRESUPUESTO_TOTAL_S", 40)
+    )
     ia_max_iteraciones: int = field(
         default_factory=lambda: int(_num("IA_MAX_ITERACIONES", 6))
     )

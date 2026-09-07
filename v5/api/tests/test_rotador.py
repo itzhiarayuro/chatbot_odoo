@@ -6,11 +6,14 @@ Simula el error exacto que tumbó la demo: Groq 400 failed_generation.
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
 from ..config import Config, ProveedorIA
-from ..ia.rotador import Rotador, Salud, TipoFallo, TodosLosProveedoresFallaron
+from ..ia.rotador import (
+    FalloProveedor, Rotador, Salud, TipoFallo, TodosLosProveedoresFallaron,
+)
 
 
 def _proveedor(nombre: str) -> ProveedorIA:
@@ -63,3 +66,82 @@ def test_todos_fallan_contiene_intentos():
     exc = TodosLosProveedoresFallaron([{"proveedor": "groq", "error": "500"}])
     assert len(exc.intentos) == 1
     assert exc.intentos[0]["proveedor"] == "groq"
+
+
+# --- presupuesto total de la rotación --------------------------------------
+#
+# Reproduce el bug real: el nodo HTTP de n8n que llama /chat espera como
+# máximo 60s (n8n/v2/01 — Canal de entrada.json). Sin un techo de tiempo para
+# TODA la rotación, cada proveedor puede agotar su propio ia_timeout_s antes
+# de rotar, y con varios proveedores en IA_ORDEN más el intento de reparación
+# y el último intento sin herramientas, el peor caso supera los 60s con
+# holgura: n8n se rinde y el cliente se queda sin respuesta, aunque el bot
+# sí termine componiendo una — le llega tarde a nadie.
+
+
+@pytest.mark.asyncio
+async def test_presupuesto_total_corta_la_rotacion_a_tiempo(monkeypatch):
+    config = Config()
+    config.ia_presupuesto_total_s = 0.3
+    config.ia_timeout_s = 5  # sin presupuesto, 3 proveedores agotarían 15s
+    proveedores = [_proveedor("a"), _proveedor("b"), _proveedor("c")]
+    rotador = Rotador(config=config, proveedores=proveedores)
+
+    async def _lento(proveedor, mensajes, herramientas, *, timeout=None):
+        await asyncio.sleep(0.2)
+        raise FalloProveedor(proveedor.nombre, TipoFallo.TIMEOUT, "simulado")
+
+    monkeypatch.setattr(rotador, "_llamar", _lento)
+
+    inicio = time.monotonic()
+    with pytest.raises(TodosLosProveedoresFallaron):
+        await rotador.completar([{"role": "user", "content": "hola"}], [])
+    transcurrido = time.monotonic() - inicio
+
+    # Sin el techo, 3 proveedores × 5s de ia_timeout_s habrían tomado ~15s.
+    # Con el techo de 0.3s, el peor caso es ese techo más UNA llamada en
+    # vuelo (0.2s aquí) — muy por debajo de los 60s que espera n8n.
+    assert transcurrido < 1.0
+
+
+@pytest.mark.asyncio
+async def test_presupuesto_acota_el_timeout_de_la_ultima_llamada(monkeypatch):
+    """La llamada que arranca cerca del límite no puede tomar el timeout
+    completo del proveedor — se le pasa lo que queda de presupuesto, no
+    Config.ia_timeout_s."""
+    config = Config()
+    config.ia_presupuesto_total_s = 0.2
+    config.ia_timeout_s = 30
+    rotador = Rotador(config=config, proveedores=[_proveedor("a")])
+
+    timeouts_usados = []
+
+    async def _capturar(proveedor, mensajes, herramientas, *, timeout=None):
+        timeouts_usados.append(timeout)
+        raise FalloProveedor(proveedor.nombre, TipoFallo.TIMEOUT, "simulado")
+
+    monkeypatch.setattr(rotador, "_llamar", _capturar)
+
+    with pytest.raises(TodosLosProveedoresFallaron):
+        await rotador.completar([{"role": "user", "content": "hola"}], [])
+
+    assert timeouts_usados
+    for usado in timeouts_usados:
+        assert usado <= config.ia_presupuesto_total_s
+
+
+@pytest.mark.asyncio
+async def test_presupuesto_no_afecta_una_respuesta_rapida():
+    """El caso feliz — un proveedor sano responde rápido — no cambia."""
+    config = Config()
+    proveedores = [_proveedor("a")]
+    rotador = Rotador(config=config, proveedores=proveedores)
+
+    async def _rapido(proveedor, mensajes, herramientas, *, timeout=None):
+        return {"content": "hola"}
+
+    rotador._llamar = _rapido  # type: ignore[method-assign]
+
+    respuesta = await rotador.completar([{"role": "user", "content": "hola"}], [])
+    assert respuesta.mensaje == {"content": "hola"}
+    assert respuesta.proveedor == "a"

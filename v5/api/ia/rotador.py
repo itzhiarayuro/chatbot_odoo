@@ -172,7 +172,8 @@ class Rotador:
 
     # --- una llamada a un proveedor ------------------------------------------
     async def _llamar(self, proveedor: ProveedorIA, mensajes: list[dict],
-                      herramientas: list[dict] | None) -> dict:
+                      herramientas: list[dict] | None, *,
+                      timeout: float = httpx.USE_CLIENT_DEFAULT) -> dict:
         cuerpo: dict = {
             "model": proveedor.modelo,
             "messages": mensajes,
@@ -191,6 +192,12 @@ class Rotador:
                     "Content-Type": "application/json",
                 },
                 json=cuerpo,
+                # `timeout` acota esta llamada al presupuesto que le queda a
+                # `completar()` — ver el porqué en `Config.ia_presupuesto_total_s`.
+                # OJO: httpx trata `timeout=None` como "sin timeout" (infinito),
+                # no como "usa el del cliente" — por eso el default acá es el
+                # centinela `USE_CLIENT_DEFAULT`, nunca `None`.
+                timeout=timeout,
             )
         except httpx.TimeoutException as exc:
             raise FalloProveedor(proveedor.nombre, TipoFallo.TIMEOUT, str(exc)) from exc
@@ -222,7 +229,22 @@ class Rotador:
         umbral = self.config.ia_fallos_para_abrir
         castigo = self.config.ia_segundos_castigo
 
+        # Techo de tiempo para TODA la función, no por llamada — ver el porqué
+        # en `Config.ia_presupuesto_total_s`. Se corta ANTES de empezar una
+        # llamada (nunca a mitad de una) y esa llamada se acota al tiempo que
+        # queda, para que el peor caso real sea el presupuesto y no la suma de
+        # los timeouts de cada proveedor.
+        limite = time.monotonic() + self.config.ia_presupuesto_total_s
+
+        def _agotado() -> bool:
+            if time.monotonic() >= limite:
+                intentos.append({"resultado": "presupuesto_agotado"})
+                return True
+            return False
+
         for proveedor in self._proveedores:
+            if _agotado():
+                break
             salud = self._salud.setdefault(proveedor.nombre, Salud())
             if not salud.disponible():
                 intentos.append({"proveedor": proveedor.nombre, "resultado": "en_castigo"})
@@ -232,9 +254,15 @@ class Rotador:
             # reparación en el mismo proveedor antes de rotar.
             envio = mensajes
             for pase in (0, 1):
+                if _agotado():
+                    break
                 inicio = time.monotonic()
+                restante = limite - inicio
                 try:
-                    mensaje = await self._llamar(proveedor, envio, herramientas)
+                    mensaje = await self._llamar(
+                        proveedor, envio, herramientas,
+                        timeout=min(self.config.ia_timeout_s, restante),
+                    )
                 except FalloProveedor as fallo:
                     ms = round((time.monotonic() - inicio) * 1000)
                     salud.registrar_fallo(fallo.tipo, umbral, castigo)
@@ -272,12 +300,20 @@ class Rotador:
                 )
 
         # Último recurso: contestar sin herramientas. El bot pierde capacidades
-        # pero sigue hablando, que es lo que ve el cliente.
+        # pero sigue hablando, que es lo que ve el cliente. Mismo presupuesto:
+        # si ya no queda tiempo, mejor la frase de emergencia YA que un
+        # intento más que igual va a llegar tarde a n8n.
         if herramientas:
             for proveedor in self._proveedores:
+                if _agotado():
+                    break
                 inicio = time.monotonic()
+                restante = limite - inicio
                 try:
-                    mensaje = await self._llamar(proveedor, mensajes, None)
+                    mensaje = await self._llamar(
+                        proveedor, mensajes, None,
+                        timeout=min(self.config.ia_timeout_s, restante),
+                    )
                 except FalloProveedor as fallo:
                     intentos.append({
                         "proveedor": proveedor.nombre,
