@@ -533,3 +533,84 @@ def test_revalidar_fuerza_lectura_fresca_del_backend(config):
         EntradaConsultarStock(consulta="41601-78K01BP+", revalidar=True), ctx
     )
     assert llamadas, "revalidar=True debe llamar a refrescar_cache() antes de buscar"
+
+
+# --- Sustitución que ofrecía OTRA pieza --------------------------------------
+
+
+def _backend_versa_sin_balatas(con_balatas_agotadas: bool) -> BackendMemoria:
+    """Versa con batería GTI en stock. `con_balatas_agotadas` agrega las
+    balatas que el cliente pide, existentes pero en cero."""
+    productos = [
+        Producto(
+            default_code="BAT-GTI-01", name="BATERIA 34AH", marca="GTI",
+            list_price=150000, stock_real=10, modelo="Versa", categoria="Baterias",
+        ),
+    ]
+    if con_balatas_agotadas:
+        productos.append(
+            Producto(
+                default_code="BAL-NV-09", name="PASTILLA DE FRENO VERSA",
+                marca="BOSCH", list_price=90000, stock_real=0,
+                modelo="Versa", categoria="Frenos",
+            )
+        )
+    backend = BackendMemoria()
+    backend.reemplazar_productos(productos)
+    return backend
+
+
+def test_no_sustituye_con_otra_pieza_cuando_no_hay_senal_de_categoria(config):
+    """El filtro de vehículo por sí solo no alcanza: pedir balatas del Versa
+    y recibir una batería GTI del Versa es el peor resultado posible — el
+    cliente cree que le ofrecieron el repuesto que pidió. Sin nada que diga
+    qué pieza es, hay que abstenerse."""
+    ctx = Contexto(config=config, backend=_backend_versa_sin_balatas(False), cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="balatas", modelo="Versa"), ctx
+    )
+    assert "BAT-GTI-01" not in salida
+    assert "BATERIA" not in salida.upper()
+    assert "no tengo" in salida.lower()
+
+
+def test_no_sustituye_con_otra_pieza_usando_el_agotado_como_pista(config):
+    """Mismo caso pero el catálogo SÍ tiene las balatas, en cero. Ese agotado
+    dice que la pieza es de Frenos, así que la batería sigue sin ser un
+    sustituto válido."""
+    ctx = Contexto(config=config, backend=_backend_versa_sin_balatas(True), cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="balatas", modelo="Versa"), ctx
+    )
+    assert "BAT-GTI-01" not in salida
+    assert "no tengo" in salida.lower()
+
+
+def test_sustituye_cuando_la_linea_propia_es_de_la_misma_pieza(config):
+    """El contrapeso: con la MISMA pieza en línea propia sí debe ofrecerla,
+    aunque el cliente haya pedido por referencia y no por nombre."""
+    backend = BackendMemoria()
+    backend.reemplazar_productos([
+        Producto(
+            default_code="BAL-NV-09", name="PASTILLA DE FRENO VERSA",
+            marca="BOSCH", list_price=90000, stock_real=0,
+            modelo="Versa", categoria="Frenos",
+        ),
+        Producto(
+            default_code="BAL-GTI-09", name="BALATA DELANTERA VERSA",
+            marca="GTI", list_price=70000, stock_real=25,
+            modelo="Versa", categoria="Frenos",
+        ),
+        Producto(
+            default_code="BAT-GTI-01", name="BATERIA 34AH", marca="GTI",
+            list_price=150000, stock_real=10, modelo="Versa", categoria="Baterias",
+        ),
+    ])
+    ctx = Contexto(config=config, backend=backend, cliente=Cliente())
+    salida = _consultar_stock(
+        EntradaConsultarStock(consulta="BAL-NV-09", modelo="Versa"), ctx
+    )
+    assert "línea propia" in salida
+    assert "BAL-GTI-09" in salida
+    # Y la batería del mismo carro NO se cuela en la sustitución.
+    assert "BAT-GTI-01" not in salida

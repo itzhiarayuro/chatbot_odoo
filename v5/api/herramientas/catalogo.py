@@ -430,14 +430,55 @@ def es_marca_propia(producto: Producto) -> bool:
 def buscar_marca_propia(
     backend: Backend, *, modelo: str = "", categoria: str = "",
     anio: int = 0, limite: int = MAX_RESULTADOS,
+    pista_pieza: str = "", grupos_sinonimos: list[set[str]] | None = None,
 ) -> list[Producto]:
     """Existencias de la línea propia (marca == 'GTI') para el mismo vehículo.
-    Sustituto cuando el producto exacto que pidió el cliente no tiene stock."""
+    Sustituto cuando el producto exacto que pidió el cliente no tiene stock.
+
+    Exige saber QUÉ pieza es. El filtro de vehículo por sí solo NO alcanza:
+    `categoria` la llena el LLM y es opcional, así que con categoría vacía
+    "balatas del Versa" sin stock devolvía CUALQUIER producto de línea propia
+    para el Versa — una batería, por ejemplo. El guard de familia de pieza
+    que ya protege a `buscar()` (ver Fallo 5) no llegaba hasta esta rama.
+
+    Sin ninguna señal de pieza —ni `categoria` ni una familia reconocible en
+    `pista_pieza`— devuelve vacío a propósito: ofrecer otra pieza es peor que
+    decir que no hay. Arriba, `_consultar_stock` usa como pista el nombre del
+    producto agotado que el cliente sí pidió, que es la señal más confiable de
+    qué pieza quiere (ver ahí)."""
+    familia = (
+        _familia_pieza(pista_pieza, grupos_sinonimos) if grupos_sinonimos else frozenset()
+    )
+    hay_categoria = bool(normalizar(categoria))
+    if not hay_categoria and not familia:
+        return []
+
     candidatos = [
         p for p in productos_disponibles(backend)
         if es_marca_propia(p) and p.disponible > 0
     ]
     candidatos = _filtrar_por_vehiculo(candidatos, "", modelo, categoria, anio)
+
+    if familia:
+        if hay_categoria:
+            # La categoría ya acotó la pieza: misma semántica lenient que
+            # buscar() — solo se descarta el candidato cuya familia es
+            # conocida Y no comparte ninguna con la pedida (un "KIT DE
+            # FRENOS" sin familia detectable no se cae por esto).
+            candidatos = [
+                p for p in candidatos
+                if not (f := _familia_pieza(p.name, grupos_sinonimos)) or (f & familia)
+            ]
+        else:
+            # La familia es la ÚNICA señal y acá no hay puntaje léxico que
+            # respalde nada: se exige que el candidato SEA de esa familia. No
+            # basta con que no la contradiga, que es justo por donde se colaba
+            # la batería contra una consulta de balatas.
+            candidatos = [
+                p for p in candidatos
+                if _familia_pieza(p.name, grupos_sinonimos) & familia
+            ]
+
     return candidatos[:limite]
 
 
@@ -530,18 +571,30 @@ def _consultar_stock(entrada: EntradaConsultarStock, ctx: Contexto) -> str:
     )
     # Fase 5: nunca se revela cuánto hay. Si no hay existencias, el producto
     # simplemente no aparece — no se dice "AGOTADO" con el dato de que sí
-    # existe la referencia pero en 0.
+    # existe la referencia pero en 0. Pero antes de descartarlos: los que SÍ
+    # matchearon la consulta y están en cero dicen QUÉ pieza pidió el cliente,
+    # que es la pista más confiable para sustituir (mejor que el texto crudo:
+    # el mayorista pide por referencia, "BAT-AVEO-01", y esa cadena no se
+    # parece en nada al nombre del equivalente de línea propia).
+    agotados = [p for p in encontrados if p.disponible <= 0]
     encontrados = [p for p in encontrados if p.disponible > 0]
 
     # Sustitución por línea propia (Bug 1): si el cliente ya dio su vehículo y no
     # hay stock del producto exacto, se ofrece SOLO el equivalente de marca
     # propia (GTI) para ese mismo modelo/año — nunca algo de otro carro.
+    # El vehículo NO alcanza como filtro: sin señal de qué pieza es, esto
+    # ofrecía cualquier producto GTI de ese carro (una batería contra una
+    # consulta de balatas). buscar_marca_propia exige categoría o familia de
+    # pieza, y se abstiene si no tiene ninguna de las dos — ver su docstring.
     hay_vehiculo = bool(entrada.modelo) or bool(entrada.anio)
     sustituto = False
     if not encontrados and hay_vehiculo:
         encontrados = buscar_marca_propia(
             ctx.backend, modelo=entrada.modelo,
-            categoria=entrada.categoria, anio=entrada.anio,
+            categoria=entrada.categoria or (agotados[0].categoria if agotados else ""),
+            anio=entrada.anio,
+            pista_pieza=agotados[0].name if agotados else entrada.consulta,
+            grupos_sinonimos=grupos,
         )
         sustituto = bool(encontrados)
 
