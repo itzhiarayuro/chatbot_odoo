@@ -49,6 +49,7 @@ from .eventos.lecturas import (
 )
 from .eventos.modelos import TipoEvento
 from .flujo import (
+    corregir_typos_repuesto,
     gate_consentimiento,
     gate_identificacion,
     gate_kyc,
@@ -77,6 +78,9 @@ from .pagos.wompi import pedido_id_desde_referencia, validar_evento
 from .panel import PANEL_HTML
 from .panel_config import PANEL_CONFIG_HTML
 from .secretos import guardar_config_mutable
+from .vigilante import obtener_bitacora
+from .vigilante.circuito import CircuitoRemediacion
+from .vigilante.tick import ejecutar_tick
 
 log = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s — %(message)s")
@@ -122,8 +126,10 @@ _CATALOGO_REFRESCO_S = 15.0
 @asynccontextmanager
 async def _ciclo_de_vida(_app: FastAPI):
     global _config, _memoria, _agente, _notificador, _buffer_lock, _refresco_task
+    global _circuito_vigilante
 
     _config = Config()
+    _circuito_vigilante = CircuitoRemediacion(max_por_hora=_config.vigilante_max_alertas_hora)
     construir_backend(_config)
     # Usa la MISMA instancia singleton que los endpoints (obtener_backend), para
     # que el precalentamiento y el refresco de caché beneficien a las búsquedas
@@ -613,6 +619,12 @@ def _corregir_pedido_no_registrado(texto: str, avisos: list) -> str:
 _degradados_seguidos: dict[str, int] = {}
 _DEGRADADOS_PARA_ESCALAR = 3
 
+# Capa 2 del Vigilante (VIGILANTE_MODO=auto): tope de remediaciones/hora.
+# Vive en memoria del proceso a propósito, mismo criterio que
+# _degradados_seguidos — con --max-instances 1 no hace falta persistirlo, y
+# un redeploy debe arrancar el circuito cerrado, no arrastrar castigo.
+_circuito_vigilante = CircuitoRemediacion()
+
 _MENSAJE_ESCALAMIENTO_IA = (
     "Disculpe, tengo un problema técnico que no logro resolver por acá. "
     "Ya le avisé a un asesor para que lo contacte y le termine el pedido. "
@@ -868,6 +880,23 @@ def _avisos_del_turno(contexto: Contexto, resultado: "ResultadoAgente") -> list[
     que ninguno de los dos orígenes se pierde sin tener que levantar el
     agente/LLM completo."""
     return contexto.avisos + resultado.adjuntos
+
+
+def _texto_final(texto_modelo: str, contexto: Contexto) -> str:
+    """Lo que de verdad se le responde al cliente en este turno.
+
+    Si una herramienta fijó `respuesta_obligatoria` (hoy: el resumen de
+    confirmación del pedido), ese texto REEMPLAZA lo que escribió el modelo,
+    no se le suma. Sumarlo era el bug reportado en vivo: al cliente le llegaba
+    el resumen correcto y, pegado, "quedamos a la espera de su confirmación de
+    pago" — leía que el pedido ya estaba hecho, se quedaba esperando un link
+    que nunca llegó, y el pedido ni siquiera existía todavía (el "sí" aún no
+    se había dado). El prompt ya le pedía al modelo no escribir nada encima;
+    un modelo pequeño no lo respeta, así que la garantía se toma acá.
+
+    Función pura, para poder probarla sin levantar el agente/LLM completo —
+    mismo criterio que `_avisos_del_turno`."""
+    return contexto.respuesta_obligatoria or texto_modelo
 
 
 async def _entregar_avisos(avisos: list[Mensaje], cliente: Cliente, registro) -> bool:
@@ -1296,7 +1325,11 @@ async def chat(
 
     resultado = await _agente.responder(
         identidad=identidad,
-        texto_usuario=body.texto or "(imagen)",
+        # Typos de repuesto conocidos (ver corregir_typos_repuesto): el
+        # registro de eventos de arriba ya guardó el texto CRUDO para
+        # auditoría — esto solo corrige la copia que ve el modelo, para que
+        # no busque "cuerpo" cuando el cliente escribió "una correo".
+        texto_usuario=corregir_typos_repuesto(body.texto) or "(imagen)",
         sistema=sistema,
         contexto=contexto,
     )
@@ -1316,6 +1349,7 @@ async def chat(
     resultado.texto = _corregir_reenvio_codigo_no_enviado(
         resultado.texto, resultado.herramientas_usadas
     )
+    resultado.texto = _texto_final(resultado.texto, contexto)
     # El historial tiene que quedar con lo que el cliente VIO, no con lo que el
     # modelo escribió antes de las correcciones de arriba (ver
     # MemoriaConversaciones.reemplazar_ultima_respuesta).
@@ -1838,6 +1872,53 @@ async def reservas_tick(
         log.info("tick reservas: %d avisos, %d enviados", len(mensajes), enviados)
 
     return {"ok": True, "avisos": len(mensajes)}
+
+
+# ---------------------------------------------------------------------------
+# /vigilante — Fase 1: solo detección. VIGILANTE_MODO=apagado por defecto,
+# nunca "auto". Ver api/vigilante/ y docs/adr/ cuando se registre la ADR.
+# ---------------------------------------------------------------------------
+
+
+@app.post("/vigilante/tick", tags=["sistema"])
+async def vigilante_tick(
+    _body: dict | None = None,
+    x_api_key: str | None = Header(default=None),
+):
+    """Cloud Scheduler lo llama cada minuto, igual que /logistica/tick y
+    /reservas/tick. En VIGILANTE_MODO=apagado (default) no lee ni escribe
+    nada. En "observa" detecta incidentes y los guarda, sin actuar. En
+    "auto" además alerta al vendedor de inmediato en la primera detección de
+    cada incidente de severidad alta (Capa 2 — ver vigilante/remediacion.py),
+    acotado por un circuit breaker."""
+    _verificar_token(x_api_key)
+
+    almacen_eventos = obtener_registro_eventos().almacen
+    bitacora = obtener_bitacora()
+    estado_salud = _agente.rotador.estado_salud()
+
+    incidentes = await ejecutar_tick(
+        _config.vigilante_modo, almacen_eventos, bitacora, estado_salud,
+        config=_config, notificador=_notificador, circuito=_circuito_vigilante,
+    )
+    return {"ok": True, "modo": _config.vigilante_modo, "incidentes": len(incidentes)}
+
+
+@app.get("/vigilante/incidentes", tags=["sistema"])
+async def vigilante_incidentes(x_api_key: str | None = Header(default=None)):
+    _verificar_token_analitica(x_api_key)
+    return [i.model_dump(mode="json") for i in obtener_bitacora().listar_abiertos()]
+
+
+@app.post("/vigilante/incidentes/{incidente_id}/resolver", tags=["sistema"])
+async def vigilante_resolver_incidente(
+    incidente_id: str, x_api_key: str | None = Header(default=None),
+):
+    _verificar_token_analitica(x_api_key)
+    resuelto = obtener_bitacora().resolver(incidente_id)
+    if not resuelto:
+        raise HTTPException(status_code=404, detail="Incidente no encontrado")
+    return resuelto.model_dump(mode="json")
 
 
 # ---------------------------------------------------------------------------
