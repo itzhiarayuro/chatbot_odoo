@@ -860,3 +860,46 @@ def identificar(backend: Backend, cliente: Cliente) -> Cliente:
         cons.id_cliente = cliente.id_cliente
         backend.guardar_consentimiento(cons)
     return cliente
+
+
+# ---------------------------------------------------------------------------
+# Typos de repuesto conocidos
+# ---------------------------------------------------------------------------
+#
+# Reportado en producción: a "quiero una correo para un aveo" el bot buscó
+# "cuerpo" (otra palabra real, ninguna relación con lo pedido) — el LLM no
+# reparó que "correo" era un typo de "correa". La búsqueda en sí funcionó
+# bien sobre la palabra que le pasaron; el error fue de interpretación,
+# aguas arriba del catálogo. No es un corrector ortográfico general: es una
+# lista curada y acotada de casos reales que ya mordieron en producción.
+#
+# Solo se corrige cuando un DETERMINANTE FEMENINO precede la palabra ("una
+# correo", "la correo", "esa correo"): nadie dice "la correo" o "una correo"
+# para referirse al email real — "el correo", "un correo", "mi correo" son
+# los tres masculinos. Ese desajuste de concordancia de género ES la señal
+# de que es un typo de "correa", no una mención real de correo electrónico:
+# "mándame el comprobante a mi correo" nunca dispara esto, porque "mi" no
+# está en la lista de determinantes femeninos.
+_TYPOS_REPUESTO = {"correo": "correa"}
+_DETERMINANTES_FEMENINOS = (
+    "una", "la", "las", "esa", "esas", "otra", "otras", "nueva", "misma",
+)
+
+
+def corregir_typos_repuesto(texto: str) -> str:
+    """Corrige typos de repuesto conocidos en el texto que ve el LLM.
+
+    No se aplica a lo que queda en el registro de eventos — `main.py` guarda
+    el texto CRUDO del cliente para auditoría; esto solo corrige la copia
+    que se le pasa al modelo (y a la memoria conversacional, para que el
+    contexto de turnos futuros también lea "correa")."""
+    if not texto:
+        return texto
+    resultado = texto
+    for malo, bueno in _TYPOS_REPUESTO.items():
+        patron = re.compile(
+            rf"\b({'|'.join(_DETERMINANTES_FEMENINOS)})\s+{malo}\b",
+            re.IGNORECASE,
+        )
+        resultado = patron.sub(lambda m: f"{m.group(1)} {bueno}", resultado)
+    return resultado

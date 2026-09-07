@@ -49,6 +49,7 @@ from .eventos.lecturas import (
 )
 from .eventos.modelos import TipoEvento
 from .flujo import (
+    corregir_typos_repuesto,
     gate_consentimiento,
     gate_identificacion,
     gate_kyc,
@@ -1313,7 +1314,11 @@ async def chat(
 
     resultado = await _agente.responder(
         identidad=identidad,
-        texto_usuario=body.texto or "(imagen)",
+        # Typos de repuesto conocidos (ver corregir_typos_repuesto): el
+        # registro de eventos de arriba ya guardó el texto CRUDO para
+        # auditoría — esto solo corrige la copia que ve el modelo, para que
+        # no busque "cuerpo" cuando el cliente escribió "una correo".
+        texto_usuario=corregir_typos_repuesto(body.texto) or "(imagen)",
         sistema=sistema,
         contexto=contexto,
     )
