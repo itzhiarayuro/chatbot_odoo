@@ -29,6 +29,7 @@ CLAUDE.local.md
 AGENTS.local.md
 .opencode/
 .claude/settings.local.json
+.claude/settings.local.json*
 
 # IDEs
 .idea/

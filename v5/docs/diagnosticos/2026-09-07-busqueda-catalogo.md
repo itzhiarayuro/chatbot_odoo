@@ -69,8 +69,8 @@ permiten reconstruir el paquete. `desplegar.sh` incorpora esa ruta absoluta.
 
 ## Publicación
 
-Build limpio: `1549fe23-169a-47f2-8a98-e191f37424a5` (SUCCESS).
-Se activó `chatbot-odoo-v5-00080-65l` con el 100 % del tráfico, conservando las
+Build limpio: `<ID_DE_COMPILACION>` (SUCCESS).
+Se activó `<REVISION_CLOUD_RUN>` con el 100 % del tráfico, conservando las
 variables de entorno y el máximo de una instancia. `/health` respondió 200 y
 la lectura del inventario confirmó las 49.454 referencias y el tapizado exacto.
 La consulta de errores de la nueva revisión no devolvió registros en el chequeo

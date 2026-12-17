@@ -41,8 +41,8 @@ pide Habeas Data con el token y responde 401 sin él. **v4 (`4.0.0`) intacto.**
 
 **Sheet operativo real conectado 2026-08-22 (rev `chatbot-odoo-v5-00009`):**
 `BACKEND=sheets` con el Sheet operativo del usuario
-(`1DMtre6G0sz8V2yadgu7zF-5O3ftn8wRw7JttGRIKVnI`, cuenta `sheets-chatbot@...`
-adjunta al servicio, igual que v4). Construido vía API (sin scripts manuales):
+(`<ID_SHEET_OPERATIVO>`, cuenta `<CUENTA_DE_SERVICIO>` adjunta al servicio,
+igual que v4). Construido vía API (sin scripts manuales):
 9 pestañas (Stock_Real, Clientes, Clientes_Seguridad, Condiciones_Comerciales,
 Consentimientos, Perfil_Cliente, Carritos, Pedidos, Envios, Pagos_Parciales),
 20 clientes de prueba con casos variados, 7 condiciones comerciales, 7
@@ -55,32 +55,35 @@ completo verificado en producción real: consentimiento → identificación por
 teléfono → crédito → NIT válido → KYC → asesoría, con el estado persistido
 correctamente en el Sheet entre llamadas HTTP separadas.
 **Inventario Odoo — hallazgo 2026-08-22 (rev `chatbot-odoo-v5-00010`, SIN DECIDIR AÚN):**
-El usuario creó un Sheet nuevo (`1vpTbC7wW-WNjJl_X7sEv91ijopyGzZcWFS6fthEnwUA`,
+El usuario creó un Sheet nuevo (`<ID_SHEET_INVENTARIO_NUEVO>`,
 config actual de `SHEETS_INVENTARIO_DOCUMENTO_ID`) para que la automatización
 Odoo→Sheets alimentara el inventario de v5 — pero **ese Sheet sigue vacío**
 (solo encabezados, 0 filas). Investigando, se encontró que **la sincronización
 real de Odoo YA está corriendo hace tiempo hacia el Sheet que usa la v4**
-(`bd_dispartes`, id `1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY`,
+(`Sheet de inventario actual`, id `<ID_SHEET_INVENTARIO_V4>`,
 `SHEETS_DOCUMENTO_ID` de la v4) — verificado en vivo: pestaña `Stock_Real` con
 50k productos reales, encabezado `default_code, name, list_price, stock_real`
 (4 columnas, sin marca/modelo/categoría/imagen todavía).
 
 **Recomendación dada al usuario (pendiente de confirmar):** apuntar
-`SHEETS_INVENTARIO_DOCUMENTO_ID` de v5 al mismo Sheet `1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY`
+`SHEETS_INVENTARIO_DOCUMENTO_ID` de v5 al mismo Sheet
+`<ID_SHEET_INVENTARIO_V4>`
 que ya usa la v4, en vez de esperar a que Odoo escriba también al Sheet nuevo
 vacío. Es seguro: BackendSheets nunca escribe en `inventario_documento_id`
 cuando es distinto del documento operativo (guard en `reemplazar_productos`,
 cubierto por test) — la v5 solo LEE ese Sheet, cero riesgo de dañar la v4 ni
-la sincronización de Odoo. El Sheet nuevo (`1vpTbC7w...`) quedaría sin usar.
+la sincronización de Odoo. El Sheet nuevo (`<ID_SHEET_INVENTARIO_NUEVO>`)
+quedaría sin usar.
 
 Si más adelante se quiere marca/categoría/imagen en v5, es un cambio aditivo
 en el cron de Odoo (agregar columnas a la derecha de las 4 actuales, sin
 reordenar) — no toca la v4 porque las columnas desconocidas se ignoran.
 
 **Pendiente:** el usuario dijo "ahora vuelvo" antes de decidir. Falta:
-1. Confirmar si apuntamos v5 al Sheet de la v4 (`1KWF...`) — recomendado.
+1. Confirmar si apuntamos v5 al Sheet de la v4
+   (`<ID_SHEET_INVENTARIO_V4>`) — recomendado.
 2. Si sí, correr `gcloud run services update chatbot-odoo-v5 --region
-   us-central1 --update-env-vars SHEETS_INVENTARIO_DOCUMENTO_ID=1KWF4ehfvj2_xm7v7TvsskUqAu0aDSkOKfTnmf-wfIiY`
+   us-central1 --update-env-vars "SHEETS_INVENTARIO_DOCUMENTO_ID=<ID_SHEET_INVENTARIO_V4>"
    y verificar `listar_productos()` trae los 50k reales.
 
 Pendiente del usuario: pegar las 50k referencias desde su export de Odoo en la
@@ -171,7 +174,7 @@ esto es únicamente scaffolding + una porción de la Fase 7):
 **Gotchas de infraestructura para no repetir (perdieron tiempo real hoy):**
 - El `Dockerfile` vive en `v4/api/` y `v5/api/`, **no en la raíz**. `gcloud run
   deploy --source .` falla. El build correcto es dos pasos:
-  `gcloud builds submit --tag gcr.io/chatbot-odoo-505419/chatbot-odoo-v5 v5/api/`
+  `gcloud builds submit --tag gcr.io/<ID_PROYECTO_GCP>/chatbot-odoo-v5 v5/api/`
   y luego `gcloud run deploy chatbot-odoo-v5 --image ...`.
 - En este entorno, comandos bash encadenados con `&&` que incluyen operaciones
   pesadas de git (`git add`/`git rm --cached` sobre miles de archivos) **se

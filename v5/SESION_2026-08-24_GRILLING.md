@@ -8,7 +8,8 @@ Sesión en curso — **retomar en la Ronda 2 (Q4-Q7), aún sin responder.**
 - Revisión activa en Cloud Run: `chatbot-odoo-v5-00028-q2n` — más reciente que la última
   documentada en `../PLAN_V5.md` (`-00021`), ese doc de ESTADO ACTUAL está desactualizado.
 - `/health` → 200 OK. `/admin/inventario` → 200 OK, **15.712 productos** reales cargados
-  (`SHEETS_INVENTARIO_DOCUMENTO_ID` ya apunta al Sheet nuevo `1vpTbC7w...` y ya tiene data —
+  (`SHEETS_INVENTARIO_DOCUMENTO_ID` ya apunta al Sheet nuevo
+  `<ID_SHEET_INVENTARIO_NUEVO>` y ya tiene data —
   el plan decía que estaba vacío, quedó resuelto en algún commit posterior sin documentar).
   `/admin/fichas` → 200 OK, 20 clientes demo.
 - Wompi confirmado por el usuario: **sandbox**, no producción.
