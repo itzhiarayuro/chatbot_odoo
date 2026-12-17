@@ -332,10 +332,10 @@ pudo reconstruir el transcript porque `EVENTOS=memoria` se evaporó en un
 reinicio).
 
 **Prerrequisito bloqueante — resuelto el 2026-09-07:** `EVENTOS=firestore` +
-`GOOGLE_CLOUD_PROJECT=chatbot-odoo-505419`. La base Firestore `(default)`
+`GOOGLE_CLOUD_PROJECT=<ID_PROYECTO_GCP>`. La base Firestore `(default)`
 no existía en el proyecto (las dos que había pertenecen a otras apps del
 mismo cliente en el mismo proyecto GCP compartido — `ai-studio-*`); se creó
-en `us-central1`. La cuenta de servicio `sheets-chatbot@...` no tenía
+en `us-central1`. La cuenta de servicio `<CUENTA_DE_SERVICIO>` no tenía
 NINGÚN rol IAM en el proyecto (solo acceso al Sheet por fuera de GCP); se le
 dio `roles/datastore.user`, acotado solo a Firestore.
 
